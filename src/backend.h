@@ -18,6 +18,13 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap accountDetails READ accountDetails NOTIFY changed)
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
     Q_PROPERTY(int activeAccount READ activeAccount NOTIFY accountsChanged)
+    Q_PROPERTY(QVariantList folders READ folders NOTIFY foldersChanged)
+    Q_PROPERTY(QString folder READ folder NOTIFY folderChanged)
+    Q_PROPERTY(QString folderLabel READ folderLabel NOTIFY folderChanged)
+    Q_PROPERTY(QString folderSpecial READ folderSpecial NOTIFY folderChanged)
+    Q_PROPERTY(QVariantMap messageDetails READ messageDetails NOTIFY changed)
+    Q_PROPERTY(QString searchQuery READ searchQuery NOTIFY searchChanged)
+    Q_PROPERTY(QString downloadDir READ downloadDir CONSTANT)
 public:
     explicit Backend(QObject *parent = nullptr, const QString &secretTool = QStringLiteral("secret-tool"),
                      const QString &python = QStringLiteral("python3"));
@@ -32,8 +39,21 @@ public:
     QVariantMap accountDetails() const;
     QVariantList accounts() const;
     int activeAccount() const { return m_activeAccount; }
+    QVariantList folders() const { return m_folders; }
+    QString folder() const { return m_folder; }
+    QString folderLabel() const { return m_folderLabel; }
+    QString folderSpecial() const { return m_folderSpecial; }
+    QVariantMap messageDetails() const { return m_messageDetails; }
+    QString searchQuery() const { return m_searchQuery; }
+    QString downloadDir() const;
     Q_INVOKABLE void restoreAccount();
     Q_INVOKABLE void selectAccount(int index);
+    Q_INVOKABLE void selectFolder(const QString &name);
+    Q_INVOKABLE void search(const QString &query);
+    Q_INVOKABLE void clearSearch();
+    Q_INVOKABLE void moveMessage(const QString &uid, const QString &target);
+    Q_INVOKABLE void setFlag(const QString &uid, const QString &flag, bool value);
+    Q_INVOKABLE void saveAttachment(const QString &uid, int index, const QString &url);
     Q_INVOKABLE void connectAccount(const QString &user, const QString &password, const QString &imap, int imapPort, const QString &smtp, int smtpPort);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void reconnect();
@@ -42,11 +62,15 @@ public:
     Q_INVOKABLE void read(const QString &uid);
     Q_INVOKABLE void deleteMessage(const QString &uid);
     Q_INVOKABLE void markAllRead();
-    Q_INVOKABLE void send(const QString &to, const QString &subject, const QString &body);
+    Q_INVOKABLE void send(const QVariantMap &message);
 signals:
     void changed();
     void messagesChanged();
     void accountsChanged();
+    void foldersChanged();
+    void folderChanged();
+    void searchChanged();
+    void attachmentSaved(const QString &path);
     void sent();
     void accountStored();
     void messageRead();
@@ -56,14 +80,19 @@ private:
     void secretFailure();
     void runPendingReconnect();
     void rememberAccount();
+    void resetFolders();
+    bool updateFolders(const QVariantList &folders);
     QProcess m_process, m_secret;
     std::unique_ptr<QEventLoopLocker> m_mailLock, m_secretLock;
     QString m_secretTool, m_python;
     QVariantMap m_account;
-    QVariantList m_messages, m_accounts;
+    QVariantList m_messages, m_accounts, m_folders;
+    QVariantMap m_messageDetails;
     int m_activeAccount = -1;
     bool m_storeWritable = true;
-    QString m_body, m_error, m_action, m_secretAction, m_readUid;
+    QString m_body, m_error, m_action, m_secretAction, m_readUid, m_operationUid;
+    QString m_folder = QStringLiteral("INBOX"), m_folderLabel, m_folderSpecial = QStringLiteral("inbox");
+    QString m_searchQuery;
     int m_unreadOmitted = 0;
     bool m_connected = false, m_saveAfterLogin = false;
     bool m_retryable = false, m_pendingReconnect = false, m_preserveOperationError = false, m_networkDown = false;

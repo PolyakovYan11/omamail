@@ -300,7 +300,7 @@ private slots:
         backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
         QTRY_VERIFY(backend.connected());
         QTRY_VERIFY(!backend.busy());
-        backend.send("other@example.test", "subject", "body");
+        backend.send(QVariantMap{{"to", "other@example.test"}, {"subject", "subject"}, {"body", "body"}});
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(backend.error(), QString("send failed"));
         QVERIFY(!backend.connected());
@@ -326,6 +326,137 @@ private slots:
         QTRY_VERIFY(backend.connected());
         QTRY_VERIFY(!backend.busy());
         QVERIFY(backend.error().contains("keyring"));
+    }
+
+    void foldersAreLoadedAndSelected() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
+        QJsonArray folders{
+            QJsonObject{{"name", "INBOX"}, {"label", "Inbox"}, {"special", "inbox"}},
+            QJsonObject{{"name", "Sent"}, {"label", "Отправленные"}, {"special", "sent"}},
+            QJsonObject{{"name", "Trash"}, {"label", "Trash"}, {"special", "trash"}}};
+        const auto payload = [&](const QString &subject, const QString &uid) {
+            return QJsonDocument(QJsonObject{
+                {"ok", true}, {"folders", folders},
+                {"messages", QJsonArray{QJsonObject{{"uid", uid}, {"from", "Sender"}, {"subject", subject}, {"date", ""}, {"unread", false}}}}}).toJson(QJsonDocument::Compact);
+        };
+        const QByteArray inbox = payload("Inbox message", "1");
+        const QByteArray sent = payload("Sent message", "9");
+        const QByteArray script = "#!/bin/sh\nrequest=$(cat)\nprintf '%s\\n' \"$request\" >> '" + path + "/requests'\n"
+            "case \"$request\" in\n"
+            "  *'\"folder\":\"Sent\"'*) printf '%s' '" + sent + "' ;;\n"
+            "  *) printf '%s' '" + inbox + "' ;;\n"
+            "esac\n";
+        QVERIFY(write(mail, script));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        QTRY_COMPARE(backend.folders().size(), 3);
+        QCOMPARE(backend.folder(), QString("INBOX"));
+        QCOMPARE(backend.folderLabel(), QString("Inbox"));
+        QCOMPARE(backend.messages().first().toMap().value("subject").toString(), QString("Inbox message"));
+        backend.selectFolder("Sent");
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.folder(), QString("Sent"));
+        QCOMPARE(backend.folderLabel(), QString::fromUtf8("Отправленные"));
+        QCOMPARE(backend.folderSpecial(), QString("sent"));
+        QCOMPARE(backend.messages().first().toMap().value("subject").toString(), QString("Sent message"));
+        // A folder the server never listed is ignored, so the selection stays.
+        backend.selectFolder("Nonexistent");
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.folder(), QString("Sent"));
+        QFile requests(dir.path() + "/requests");
+        QVERIFY(requests.open(QIODevice::ReadOnly));
+        bool readSent = false;
+        for (const auto &line : requests.readAll().split('\n')) {
+            const auto request = QJsonDocument::fromJson(line).object();
+            if (request.value("action").toString() == "inbox")
+                readSent = readSent || request.value("folder").toString() == "Sent";
+        }
+        QVERIFY(readSent);
+    }
+
+    void sentCopyWarningIsReported() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
+        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\ncase \"$request\" in *send*) printf '%s' '{\"ok\":true,\"sent\":true,\"sentCopySaved\":false,\"sentCopyError\":\"refused\"}';; *) printf '%s' '{\"ok\":true,\"messages\":[]}';; esac\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        backend.send(QVariantMap{{"to", "other@example.test"}, {"subject", "subject"}, {"body", "body"}});
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.error(), QString("Message sent, but a copy was not saved in Sent."));
+        QVERIFY(backend.connected());
+    }
+
+    void searchesMovesAndFlagsMessages() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
+        const QByteArray inbox = R"({"ok":true,"messages":[{"uid":"1","from":"A","subject":"Inbox","date":"","unread":false,"flagged":false}]})";
+        const QByteArray found = R"({"ok":true,"search":"hello","messages":[{"uid":"2","from":"B","subject":"Found","date":"","unread":true,"flagged":false}]})";
+        const QByteArray script = "#!/bin/sh\nrequest=$(cat)\nprintf '%s\\n' \"$request\" >> '" + path + "/requests'\n"
+            "case \"$request\" in\n"
+            "  *'\"action\":\"search\"'*) printf '%s' '" + found + "' ;;\n"
+            "  *'\"action\":\"flag\"'*'\"flag\":\"flagged\"'*) printf '%s' '{\"ok\":true,\"flag\":\"flagged\",\"value\":true}' ;;\n"
+            "  *'\"action\":\"flag\"'*) printf '%s' '{\"ok\":true,\"flag\":\"seen\",\"value\":true}' ;;\n"
+            "  *'\"action\":\"move\"'*) printf '%s' '{\"ok\":true,\"moved\":true,\"target\":\"Trash\"}' ;;\n"
+            "  *'\"action\":\"attachment\"'*) printf '%s' '{\"ok\":true,\"saved\":true,\"path\":\"/tmp/saved.bin\"}' ;;\n"
+            "  *) printf '%s' '" + inbox + "' ;;\n"
+            "esac\n";
+        QVERIFY(write(mail, script));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        backend.search("hello");
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.searchQuery(), QString("hello"));
+        QCOMPARE(backend.messages().first().toMap().value("subject").toString(), QString("Found"));
+        backend.setFlag("2", "seen", true);
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.messages().first().toMap().value("unread").toBool(), false);
+        backend.setFlag("2", "flagged", true);
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.messages().first().toMap().value("flagged").toBool(), true);
+        QSignalSpy saved(&backend, &Backend::attachmentSaved);
+        backend.saveAttachment("2", 0, "file:///tmp/report.pdf");
+        QTRY_COMPARE(saved.count(), 1);
+        QCOMPARE(saved.first().first().toString(), QString("/tmp/saved.bin"));
+        backend.moveMessage("2", "Trash");
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.messages().isEmpty());
+        backend.clearSearch();
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.searchQuery().isEmpty());
+        QCOMPARE(backend.messages().first().toMap().value("subject").toString(), QString("Inbox"));
+        QFile requests(dir.path() + "/requests");
+        QVERIFY(requests.open(QIODevice::ReadOnly));
+        bool searched = false, moved = false, flagged = false, savedPath = false;
+        for (const auto &line : requests.readAll().split('\n')) {
+            const auto request = QJsonDocument::fromJson(line).object();
+            if (request.value("action").toString() == "search") searched = request.value("query").toString() == "hello";
+            if (request.value("action").toString() == "move") moved = request.value("target").toString() == "Trash";
+            if (request.value("action").toString() == "flag") flagged = true;
+            if (request.value("action").toString() == "attachment") savedPath = request.value("path").toString() == "/tmp/report.pdf";
+        }
+        QVERIFY(searched && moved && flagged && savedPath);
     }
 
     void themeFallsBack() {
@@ -679,6 +810,8 @@ private slots:
         auto *compose = window->findChild<QObject *>("compose");
         QVERIFY(compose);
         QTRY_VERIFY(compose->property("opened").toBool());
+        if (const QString shot = qEnvironmentVariable("OMAMAIL_TEST_COMPOSE_SHOT"); !shot.isEmpty())
+            QVERIFY(window->grabWindow().save(shot));
         auto *recipient = compose->findChild<QObject *>("recipient");
         auto *subject = compose->findChild<QObject *>("subject");
         auto *draft = compose->findChild<QObject *>("draft");
@@ -716,6 +849,308 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(connection, "clicked"));
         QTRY_VERIFY(backend.connected());
         QTRY_VERIFY(!backend.busy());
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void foldersSwitchTheMailbox() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\nexit 0\n"));
+        QJsonArray folders{
+            QJsonObject{{"name", "INBOX"}, {"label", "Inbox"}, {"special", "inbox"}},
+            QJsonObject{{"name", "Sent"}, {"label", "Sent"}, {"special", "sent"}},
+            QJsonObject{{"name", "Trash"}, {"label", "Trash"}, {"special", "trash"}}};
+        const auto payload = [&](const QString &subject) {
+            return QJsonDocument(QJsonObject{
+                {"ok", true}, {"folders", folders},
+                {"messages", QJsonArray{QJsonObject{{"uid", "1"}, {"from", "Sender"}, {"subject", subject}, {"date", ""}, {"unread", false}}}}}).toJson(QJsonDocument::Compact);
+        };
+        const QByteArray inbox = payload("Inbox message");
+        const QByteArray sent = payload("Sent message");
+        const QByteArray script = "#!/bin/sh\nrequest=$(cat)\nprintf '%s\\n' \"$request\" >> '" + path + "/requests'\n"
+            "case \"$request\" in\n"
+            "  *'\"folder\":\"Sent\"'*) printf '%s' '" + sent + "' ;;\n"
+            "  *) printf '%s' '" + inbox + "' ;;\n"
+            "esac\n";
+        QVERIFY(write(mail, script));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(nullptr, keyring, mail);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        if (qEnvironmentVariableIsSet("OMAMAIL_TEST_SMALL")) { window->resize(700, 480); QTest::qWait(150); }
+        auto *foldersView = item(window->contentItem(), "foldersView");
+        QVERIFY(foldersView);
+        QTRY_COMPARE(foldersView->property("count").toInt(), 3);
+        auto *title = item(window->contentItem(), "folderTitle");
+        QVERIFY(title);
+        QTRY_COMPARE(title->property("text").toString(), QString("// INBOX"));
+        // The menu goes accounts, folders, actions: the active account, then
+        // the inbox, then the sent folder.
+        QCOMPARE(window->property("menuIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(window->property("menuIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(window->property("menuIndex").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!backend.busy());
+        QTRY_COMPARE(backend.folder(), QString("Sent"));
+        QTRY_COMPARE(title->property("text").toString(), QString("// SENT"));
+        QTRY_VERIFY(!backend.messages().isEmpty());
+        QCOMPARE(backend.messages().first().toMap().value("subject").toString(), QString("Sent message"));
+        if (const QString shot = qEnvironmentVariable("OMAMAIL_TEST_FOLDER_SHOT"); !shot.isEmpty())
+            QVERIFY(window->grabWindow().save(shot));
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_COMPARE(window->property("menuIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!backend.busy());
+        QTRY_COMPARE(backend.folder(), QString("INBOX"));
+        QTRY_COMPARE(title->property("text").toString(), QString("// INBOX"));
+        QTRY_VERIFY(!backend.messages().isEmpty());
+        QCOMPARE(backend.messages().first().toMap().value("subject").toString(), QString("Inbox message"));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void replyPrefillsCompose() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\nexit 0\n"));
+        const QByteArray inbox = R"({"ok":true,"folders":[{"name":"INBOX","label":"Inbox","special":"inbox"}],"messages":[{"uid":"1","from":"Sender <sender@example.test>","subject":"Hello","date":"Mon, 1 Jan 2026 10:00:00 +0300","unread":false,"flagged":false}]})";
+        const QByteArray details = R"({"ok":true,"uid":"1","body":"Original body","from":"Sender <sender@example.test>","fromAddress":"sender@example.test","to":["me@example.test"],"cc":["copy@example.test"],"replyTo":[],"subject":"Hello","date":"Mon, 1 Jan 2026 10:00:00 +0300","messageId":"<id@example.test>","references":"<root@example.test>","attachments":[{"index":0,"filename":"report.pdf","contentType":"application/pdf","size":46076}]})";
+        const QByteArray script = "#!/bin/sh\nrequest=$(cat)\nprintf '%s\\n' \"$request\" >> '" + path + "/requests'\n"
+            "case \"$request\" in\n"
+            "  *'\"action\":\"read\"'*) printf '%s' '" + details + "' ;;\n"
+            "  *'\"action\":\"send\"'*) printf '%s' '{\"ok\":true,\"sent\":true,\"sentCopySaved\":true}' ;;\n"
+            "  *) printf '%s' '" + inbox + "' ;;\n"
+            "esac\n";
+        QVERIFY(write(mail, script));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(nullptr, keyring, mail);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        if (qEnvironmentVariableIsSet("OMAMAIL_TEST_SMALL")) { window->resize(700, 480); QTest::qWait(150); }
+        backend.connectAccount("me@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        QTest::keyClick(window, Qt::Key_Right);
+        QTRY_VERIFY(window->property("inMessageList").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(window->property("inReader").toBool());
+        QTRY_VERIFY(!backend.busy());
+        auto *readerAttachmentPanel = item(window->contentItem(), "attachmentPanel");
+        QVERIFY(readerAttachmentPanel);
+        QTRY_VERIFY(readerAttachmentPanel->property("visible").toBool());
+        if (const QString shot = qEnvironmentVariable("OMAMAIL_TEST_ATTACH_READER_SHOT"); !shot.isEmpty())
+            QVERIFY(window->grabWindow().save(shot));
+        QTest::keyClick(window, Qt::Key_R);
+        auto *compose = window->findChild<QObject *>("compose");
+        QVERIFY(compose);
+        QTRY_VERIFY(compose->property("opened").toBool());
+        auto *recipient = compose->findChild<QObject *>("recipient");
+        auto *subject = compose->findChild<QObject *>("subject");
+        auto *draft = compose->findChild<QObject *>("draft");
+        auto *ccField = compose->findChild<QObject *>("ccField");
+        auto *composeSend = compose->findChild<QObject *>("composeSend");
+        QVERIFY(recipient && subject && draft && ccField && composeSend);
+        QCOMPARE(recipient->property("text").toString(), QString("sender@example.test"));
+        QCOMPARE(subject->property("text").toString(), QString("Re: Hello"));
+        QVERIFY(draft->property("text").toString().contains("> Original body"));
+        QVERIFY(QMetaObject::invokeMethod(recipient, "forceActiveFocus"));
+        QTest::keyClick(window, Qt::Key_Down, Qt::ShiftModifier);
+        QTRY_VERIFY(subject->property("activeFocus").toBool());
+        QTest::keyClick(window, Qt::Key_Up, Qt::ShiftModifier);
+        QTRY_VERIFY(recipient->property("activeFocus").toBool());
+        QVERIFY(QMetaObject::invokeMethod(draft, "forceActiveFocus"));
+        QTest::keyClick(window, Qt::Key_Up, Qt::ShiftModifier);
+        QTRY_VERIFY(subject->property("activeFocus").toBool());
+        QCOMPARE(compose->property("inReplyTo").toString(), QString("<id@example.test>"));
+        QCOMPARE(compose->property("references").toString(), QString("<root@example.test> <id@example.test>"));
+        if (window->width() > 700) {
+            const qreal wide = compose->property("width").toReal();
+            const qreal recipientWide = recipient->property("width").toReal();
+            window->resize(700, 480);
+            QTest::qWait(250);
+            QVERIFY2(compose->property("width").toReal() < wide, "compose dialog ignores window resize");
+            QVERIFY2(recipient->property("width").toReal() < recipientWide, "compose fields ignore window resize");
+        }
+        auto *composeColumn = compose->findChild<QObject *>("composeColumn");
+        QVERIFY(composeColumn);
+        QVERIFY(composeSend->property("width").toReal() > 0);
+        QVERIFY2(composeSend->property("x").toReal() + composeSend->property("width").toReal()
+                     <= composeColumn->property("width").toReal() + 1,
+                 "Send button overflows the compose column");
+        if (qEnvironmentVariableIsSet("OMAMAIL_TEST_TINY")) {
+            window->setMinimumSize(QSize(1, 1));
+            auto *sendItem = qobject_cast<QQuickItem *>(composeSend);
+            auto *columnItem = qobject_cast<QQuickItem *>(composeColumn);
+            QVERIFY(sendItem && columnItem);
+            for (const QSize size : {QSize(310, 375), QSize(310, 174)}) {
+                window->resize(size);
+                QTest::qWait(350);
+                QVERIFY2(compose->property("width").toReal() <= size.width(), "compose dialog wider than the window");
+                QVERIFY2(composeSend->property("x").toReal() + composeSend->property("width").toReal()
+                             <= composeColumn->property("width").toReal() + 1,
+                         "Send button overflows horizontally");
+                const QPointF bottom = sendItem->mapToItem(columnItem, QPointF(0, sendItem->height()));
+                QVERIFY2(bottom.y() <= columnItem->height() + 1, "Send button is clipped vertically");
+                QVERIFY(recipient->property("width").toReal() > 100.0);
+                if (const QString shot = qEnvironmentVariable("OMAMAIL_TEST_TINY_SHOT"); !shot.isEmpty()) {
+                    QString path = shot;
+                    path.replace(".png", QString("-%1.png").arg(size.height()));
+                    QVERIFY(window->grabWindow().save(path));
+                }
+                if (size.height() == 174) {
+                    auto *subjectItem = qobject_cast<QQuickItem *>(compose->findChild<QObject *>("subject"));
+                    auto *fields = compose->findChild<QObject *>("fieldsScroll");
+                    QVERIFY(subjectItem && fields);
+                    QMetaObject::invokeMethod(subjectItem, "forceActiveFocus");
+                    QTest::qWait(200);
+                    if (fields->property("contentY").toReal() <= 0) {
+                        QMetaObject::invokeMethod(recipient, "forceActiveFocus");
+                        QTest::qWait(100);
+                        QMetaObject::invokeMethod(subjectItem, "forceActiveFocus");
+                        QTest::qWait(200);
+                    }
+                    QVERIFY2(fields->property("contentY").toReal() > 0, "focused field is not scrolled into view");
+                    auto *draftEdit = compose->findChild<QObject *>("draft");
+                    auto *draftView = compose->findChild<QObject *>("draftScroll");
+                    QVERIFY(draftEdit && draftView);
+                    const QString longText = QString("line\n").repeated(120);
+                    draftEdit->setProperty("text", longText);
+                    QTest::qWait(150);
+                    draftEdit->setProperty("cursorPosition", longText.size());
+                    QTest::qWait(300);
+                    QVERIFY2(draftView->property("contentY").toReal() > 0, "body does not follow the caret");
+                }
+            }
+        }
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!compose->property("opened").toBool());
+        QTRY_VERIFY(!compose->property("visible").toBool());
+        QTest::qWait(250);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        // Reply-all fills Cc from the original To and Cc, minus our own address.
+        QTest::keyClick(window, Qt::Key_G);
+        QTRY_VERIFY(compose->property("opened").toBool());
+        QTRY_VERIFY(compose->property("showCc").toBool());
+        QVERIFY(ccField->property("text").toString().contains("copy@example.test"));
+        QVERIFY(!ccField->property("text").toString().contains("me@example.test"));
+        auto *attachPanel = compose->findChild<QObject *>("attachPanel");
+        QVERIFY(attachPanel);
+        compose->setProperty("attachments", QVariantList{"file:///tmp/report.pdf", "file:///tmp/photo.jpg"});
+        QTRY_VERIFY(attachPanel->property("visible").toBool());
+        if (const QString shot = qEnvironmentVariable("OMAMAIL_TEST_REPLY_SHOT"); !shot.isEmpty())
+            QVERIFY(window->grabWindow().save(shot));
+        compose->setProperty("attachments", QVariantList{});
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        QTRY_VERIFY(!compose->property("visible").toBool());
+        QTRY_VERIFY(!backend.busy());
+        QFile requests(dir.path() + "/requests");
+        QVERIFY(requests.open(QIODevice::ReadOnly));
+        bool sent = false;
+        for (const auto &line : requests.readAll().split('\n')) {
+            const auto request = QJsonDocument::fromJson(line).object();
+            if (request.value("action").toString() != "send") continue;
+            sent = request.value("inReplyTo").toString() == "<id@example.test>"
+                && request.value("references").toString() == "<root@example.test> <id@example.test>"
+                && request.value("cc").toString().contains("copy@example.test");
+        }
+        QVERIFY(sent);
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void searchFromTheKeyboard() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\nexit 0\n"));
+        const QByteArray inbox = R"({"ok":true,"folders":[{"name":"INBOX","label":"Inbox","special":"inbox"}],"messages":[{"uid":"1","from":"A","subject":"Inbox","date":"","unread":false,"flagged":false}]})";
+        const QByteArray found = R"({"ok":true,"search":"letter","messages":[{"uid":"2","from":"B","subject":"Found","date":"","unread":false,"flagged":false}]})";
+        const QByteArray script = "#!/bin/sh\nrequest=$(cat)\nprintf '%s\\n' \"$request\" >> '" + path + "/requests'\n"
+            "case \"$request\" in\n"
+            "  *'\"action\":\"search\"'*) printf '%s' '" + found + "' ;;\n"
+            "  *) printf '%s' '" + inbox + "' ;;\n"
+            "esac\n";
+        QVERIFY(write(mail, script));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(nullptr, keyring, mail);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        auto *searchDialog = window->findChild<QObject *>("searchDialog");
+        QVERIFY(searchDialog);
+        QTRY_VERIFY(searchDialog->property("opened").toBool());
+        for (const QChar letter : QStringLiteral("letter"))
+            QTest::keyClick(window, Qt::Key(letter.toUpper().unicode()));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!backend.busy());
+        QTRY_COMPARE(backend.searchQuery(), QString("letter"));
+        QTRY_VERIFY(!searchDialog->property("visible").toBool());
+        auto *title = item(window->contentItem(), "folderTitle");
+        QVERIFY(title);
+        QTRY_VERIFY(title->property("text").toString().contains("SEARCH: LETTER"));
+        QTRY_COMPARE(backend.messages().first().toMap().value("subject").toString(), QString("Found"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(backend.searchQuery().isEmpty());
+        QTRY_VERIFY(!backend.busy());
+        QTRY_COMPARE(backend.messages().first().toMap().value("subject").toString(), QString("Inbox"));
+        QFile requests(dir.path() + "/requests");
+        QVERIFY(requests.open(QIODevice::ReadOnly));
+        bool searched = false;
+        for (const auto &line : requests.readAll().split('\n')) {
+            const auto request = QJsonDocument::fromJson(line).object();
+            if (request.value("action").toString() == "search") searched = request.value("query").toString() == "letter";
+        }
+        QVERIFY(searched);
         QCoreApplication::removeTranslator(&translator);
     }
 
@@ -759,12 +1194,23 @@ private slots:
         auto *manual = account->findChild<QObject *>("manualPreset");
         auto *mailRu = account->findChild<QObject *>("mailRuPreset");
         auto *gmail = account->findChild<QObject *>("gmailPreset");
-        QVERIFY(manual && mailRu && gmail);
+        auto *yandex = account->findChild<QObject *>("yandexPreset");
+        auto *yandexLink = account->findChild<QObject *>("yandexPasswordLink");
+        QVERIFY(manual && mailRu && gmail && yandex && yandexLink);
         auto *usernameField = account->findChild<QObject *>("username");
         QVERIFY(usernameField);
         QTRY_VERIFY(usernameField->property("activeFocus").toBool());
         QTest::keyClick(window, Qt::Key_Up);
         QTRY_VERIFY(manual->property("activeFocus").toBool());
+        QTest::keyClick(window, Qt::Key_Left);
+        QTRY_VERIFY(yandex->property("activeFocus").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(account->property("provider").toString(), QString("yandex"));
+        QCOMPARE(account->property("imapServer").toString(), QString("imap.yandex.ru"));
+        QCOMPARE(account->property("imapPortNumber").toInt(), 993);
+        QCOMPARE(account->property("smtpServer").toString(), QString("smtp.yandex.ru"));
+        QCOMPARE(account->property("smtpPortNumber").toInt(), 465);
+        QVERIFY(yandexLink->property("visible").toBool());
         QTest::keyClick(window, Qt::Key_Left);
         QTRY_VERIFY(gmail->property("activeFocus").toBool());
         QTest::keyClick(window, Qt::Key_Return);

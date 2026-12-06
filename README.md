@@ -8,12 +8,12 @@ A keyboard-oriented desktop mail client and bar widget for Omarchy. OmaMail foll
 
 ## What it does
 
-- Connect up to 16 accounts, with presets for Mail.ru and Gmail and manual IMAP/SMTP settings.
-- Read plain-text mail, send messages, move a selected message to the server's trash, and mark all unread messages in the current inbox as read.
+- Connect up to 16 accounts, with presets for Mail.ru, Gmail and Yandex Mail and manual IMAP/SMTP settings.
+- Read mail (HTML is converted to plain text), send messages with Cc/Bcc and attachments, reply, reply to all, forward, switch folders, search the current folder, move or archive messages, mark them read or unread, star them, and move them to trash.
 - Switch accounts from the sidebar. The bar widget shows a dot when any saved inbox has unread messages.
 - Store account credentials in the system Secret Service keyring and reconnect after a network interruption.
 
-OmaMail is an early release. It loads the newest 50 messages plus up to 200 additional unread messages from each inbox; it warns if more unread messages are omitted. The reader supports plain text and messages up to 2 MB. HTML rendering, attachments, OAuth, other mail folders and saving sent messages to the Sent folder are not implemented. Opening a message marks it as read on the server. Trash and mark-all actions ask for confirmation and change the server mailbox.
+OmaMail is an early release. It loads the newest 50 messages plus up to 200 additional unread messages or search hits from the open folder; it warns if more unread messages are omitted. The reader shows plain text; HTML mail is converted to plain text without images or formatting. Messages up to 2 MB are opened, and attachments up to 25 MB can be saved or sent. Saving drafts and OAuth are not implemented. Opening a message marks it as read on the server. A sent message is copied to the server's Sent folder when the server exposes one. Trash and mark-all actions ask for confirmation and change the server mailbox; deleting a message that is already in the trash removes it permanently.
 
 The bar widget checks saved accounts in the background. It uses IMAP IDLE when both the server and Python support it, and otherwise checks every two minutes. You can turn checking off in the widget's menu. Connection problems appear in its tooltip.
 
@@ -61,7 +61,7 @@ OmaMail is currently installed from source; it is not an official Omarchy packag
 
 ## Connect an account
 
-Choose **Add account**, select a provider and enter the full email address and app password. The Mail.ru and Gmail presets include links to create app passwords. Google requires 2-Step Verification and may not offer app passwords for some work, school or Advanced Protection accounts; OmaMail does not currently support Google OAuth. For another provider, enter its IMAP-over-TLS and SMTP TLS settings.
+Choose **Add account**, select a provider and enter the full email address and app password. The Mail.ru, Gmail and Yandex Mail presets include links to create app passwords. Google requires 2-Step Verification and may not offer app passwords for some work, school or Advanced Protection accounts; OmaMail does not currently support Google OAuth. For Yandex, enable IMAP access for mail clients and app passwords in the Yandex Mail settings. For another provider, enter its IMAP-over-TLS and SMTP TLS settings.
 
 Credentials and account configuration are saved together in the system keyring, not in this repository or a plain-text settings file. If the keyring is unavailable, the app reports the error and the account is available only for the current session.
 
@@ -72,10 +72,14 @@ Credentials and account configuration are saved together in the system keyring, 
 | Arrow keys, Enter | Navigate menus; Enter or Right opens a message, Up/Down scroll it, Left returns |
 | Tab or Ctrl+Up/Down | Move between fields and buttons while composing |
 | Ctrl+O | Add an account |
-| Ctrl+R | Refresh the current inbox |
+| Ctrl+R | Refresh the current folder |
 | Ctrl+N | Compose a message |
+| Ctrl+F | Search the current folder; Esc clears the search |
+| R / G / F | Reply, reply to all, forward the selected message |
+| M / A | Move the message to a folder; archive it |
+| U / S | Toggle read/unread; star the message |
 | Delete / Backspace | Move the selected message to trash |
-| Ctrl+Shift+R | Mark all unread messages in the current inbox as read |
+| Ctrl+Shift+R | Mark all unread messages in the current folder as read |
 | F1 | Show shortcuts |
 | Ctrl+Q | Quit |
 

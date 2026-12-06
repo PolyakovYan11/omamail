@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 ApplicationWindow {
@@ -23,6 +25,7 @@ ApplicationWindow {
         id: control
         property bool selected: false
         implicitHeight: 36
+        Layout.minimumWidth: 0
         padding: 8
         font.family: "monospace"
         font.pixelSize: 13
@@ -45,7 +48,7 @@ ApplicationWindow {
             elide: Text.ElideRight
         }
     }
-    component TerminalField: TextField {
+    component TerminalField: Basic.TextField {
         id: field
         font.family: "monospace"
         font.pixelSize: 14
@@ -80,21 +83,30 @@ ApplicationWindow {
     property int menuIndex: 0
     property bool inMessageList: false
     property bool inReader: false
+    property string pendingCompose: ""
+    property string savedNotice: ""
     readonly property real readerScrollPosition: readerBar.position
-    readonly property bool navigating: !account.opened && !compose.opened && !help.opened && !deleteDialog.opened && !markAllDialog.opened
+    readonly property bool navigating: !account.opened && !compose.opened && !help.opened && !deleteDialog.opened && !markAllDialog.opened && !searchDialog.opened && !moveDialog.opened
+    readonly property int accountCount: backend.accounts.length
+    readonly property int folderCount: backend.folders.length
+    // Menu order: the accounts, then the folders of the active account, then
+    // the three actions.
+    readonly property int actionOffset: accountCount + folderCount
     function menuEnabled(index) {
-        const count = backend.accounts.length
         if (backend.busy) return false
-        return index < count + 2 || backend.connected
+        if (index < accountCount) return true
+        if (index < actionOffset) return backend.connected
+        return index === actionOffset || backend.connected
     }
     function moveMenu(direction) {
-        const total = backend.accounts.length + 4
+        const total = actionOffset + 3
         let next = Math.min(menuIndex, total - 1)
         for (let i = 0; i < total; ++i) {
             next = (next + direction + total) % total
             if (menuEnabled(next)) {
                 menuIndex = next
-                if (next < backend.accounts.length) accountsView.positionViewAtIndex(next, ListView.Contain)
+                if (next < accountCount) accountsView.positionViewAtIndex(next, ListView.Contain)
+                else if (next < actionOffset) foldersView.positionViewAtIndex(next - accountCount, ListView.Contain)
                 return
             }
         }
@@ -102,23 +114,72 @@ ApplicationWindow {
     function openSelectedMessage() {
         const index = messages.currentIndex
         if (backend.busy || !backend.connected || index < 0 || index >= visibleMessages.length) return
+        pendingCompose = ""
         readerBar.position = 0
         inReader = true
         backend.read(visibleMessages[index].uid)
+    }
+    function selectedUid() {
+        const index = messages.currentIndex
+        return index >= 0 && index < visibleMessages.length ? visibleMessages[index].uid : ""
+    }
+    function selectedEntry() {
+        const index = messages.currentIndex
+        return index >= 0 && index < visibleMessages.length ? visibleMessages[index] : null
+    }
+    function composeFromMessage(kind) {
+        if (backend.busy || !backend.connected) return
+        const uid = selectedUid()
+        if (uid === "") return
+        if (backend.messageDetails.uid !== undefined && String(backend.messageDetails.uid) === String(uid)) {
+            compose.openFor(kind)
+            return
+        }
+        pendingCompose = kind
+        if (inReader) backend.read(uid)
+        else { openSelectedMessage(); pendingCompose = kind }
+    }
+    function openMove() {
+        const uid = selectedUid()
+        if (uid === "" || backend.busy || !backend.connected) return
+        moveDialog.openFor(uid)
+    }
+    function archiveSelected() {
+        const uid = selectedUid()
+        if (uid === "" || backend.busy || !backend.connected) return
+        let target = ""
+        for (let i = 0; i < backend.folders.length; ++i)
+            if (backend.folders[i].special === "archive") { target = backend.folders[i].name; break }
+        if (target !== "" && target !== backend.folder) backend.moveMessage(uid, target)
+        else openMove()
+    }
+    function toggleRead() {
+        const entry = selectedEntry()
+        if (!entry) return
+        backend.setFlag(entry.uid, "seen", entry.unread === true)
+    }
+    function toggleFlag() {
+        const entry = selectedEntry()
+        if (!entry) return
+        backend.setFlag(entry.uid, "flagged", entry.flagged !== true)
+    }
+    function restoreFocus() {
+        if (inMessageList) messages.forceActiveFocus()
+        else win.contentItem.forceActiveFocus()
     }
     function activateSelection() {
         if (inReader) return
         if (inMessageList) {
             openSelectedMessage()
         } else if (menuEnabled(menuIndex)) {
-            const count = backend.accounts.length
-            if (menuIndex < count) { inReader = false; backend.selectAccount(menuIndex) }
-            else if (menuIndex === count && backend.connected && messages.count > 0) {
-                inMessageList = true
-                if (messages.currentIndex < 0) messages.currentIndex = 0
-            } else if (menuIndex === count + 1) account.open()
-            else if (menuIndex === count + 2) backend.refresh()
-            else if (menuIndex === count + 3) compose.open()
+            if (menuIndex < accountCount) {
+                inReader = false; backend.selectAccount(menuIndex)
+            } else if (menuIndex < actionOffset) {
+                inReader = false; inMessageList = false
+                backend.selectFolder(backend.folders[menuIndex - accountCount].name)
+            } else if (menuIndex === actionOffset) account.open()
+            else if (menuIndex === actionOffset + 1) backend.refresh()
+            else if (menuIndex === actionOffset + 2) compose.open()
         }
     }
     Shortcut { sequence: "Up"; enabled: win.navigating; onActivated: { if (win.inReader) readerBar.decrease(); else if (win.inMessageList) messages.decrementCurrentIndex(); else win.moveMenu(-1) } }
@@ -143,6 +204,16 @@ ApplicationWindow {
         onActivated: win.requestDelete()
     }
     Shortcut { sequence: "Ctrl+Shift+R"; enabled: win.navigating && backend.connected && !backend.busy; onActivated: markAllDialog.open() }
+    Shortcut { sequence: "Ctrl+F"; enabled: win.navigating && backend.connected && !backend.busy; onActivated: searchDialog.open() }
+    Shortcut { sequence: "Escape"; enabled: win.navigating && backend.searchQuery !== ""; onActivated: backend.clearSearch() }
+    readonly property bool messageShortcuts: win.navigating && backend.connected && !backend.busy && (win.inMessageList || win.inReader)
+    Shortcut { sequence: "R"; enabled: win.messageShortcuts; onActivated: win.composeFromMessage("reply") }
+    Shortcut { sequence: "G"; enabled: win.messageShortcuts; onActivated: win.composeFromMessage("replyAll") }
+    Shortcut { sequence: "F"; enabled: win.messageShortcuts; onActivated: win.composeFromMessage("forward") }
+    Shortcut { sequence: "M"; enabled: win.messageShortcuts; onActivated: win.openMove() }
+    Shortcut { sequence: "A"; enabled: win.messageShortcuts; onActivated: win.archiveSelected() }
+    Shortcut { sequence: "U"; enabled: win.messageShortcuts; onActivated: win.toggleRead() }
+    Shortcut { sequence: "S"; enabled: win.messageShortcuts; onActivated: win.toggleFlag() }
     function requestDelete() {
         const index = messages.currentIndex
         if (index < 0 || index >= visibleMessages.length || backend.busy) return
@@ -155,7 +226,7 @@ ApplicationWindow {
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+O"; enabled: !backend.busy && win.navigating; onActivated: account.open() }
     Shortcut { sequence: "Ctrl+R"; enabled: backend.hasAccount && !backend.busy && win.navigating; onActivated: backend.reconnect() }
-    Shortcut { sequence: "Ctrl+N"; enabled: backend.connected && !backend.busy && win.navigating; onActivated: compose.open() }
+    Shortcut { sequence: "Ctrl+N"; enabled: backend.connected && !backend.busy && win.navigating; onActivated: compose.openFor("new") }
 
     Item {
         anchors.fill: parent
@@ -226,12 +297,46 @@ ApplicationWindow {
                             }
                         }
                         Label { visible: backend.accounts.length === 0; text: qsTr("No accounts"); opacity: 0.6; font.pixelSize: 12 }
-                        Label { text: (win.menuIndex === backend.accounts.length && !win.inMessageList ? "> " : "  ") + qsTr("Inbox"); color: win.menuIndex === backend.accounts.length && !win.inMessageList ? theme.accent : theme.foreground; font.bold: true; font.pixelSize: 13 }
-                        Item { Layout.fillHeight: true }
+                        Label { text: "// " + qsTr("FOLDERS"); color: theme.accent; font.bold: true; font.pixelSize: 12 }
+                        ListView {
+                            id: foldersView; objectName: "foldersView"
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            clip: true; spacing: 2; model: backend.folders
+                            delegate: ItemDelegate {
+                                id: folderEntry
+                                required property int index
+                                required property var modelData
+                                objectName: "folderEntry"
+                                width: ListView.view.width
+                                height: Math.max(30, folderLabel.implicitHeight + 8)
+                                enabled: !backend.busy && backend.connected
+                                onClicked: {
+                                    win.inReader = false; win.inMessageList = false
+                                    win.menuIndex = win.accountCount + folderEntry.index
+                                    backend.selectFolder(folderEntry.modelData.name)
+                                }
+                                background: Rectangle {
+                                    color: !win.inMessageList && win.menuIndex === win.accountCount + folderEntry.index ? win.panelColor : "transparent"
+                                    border.color: !win.inMessageList && win.menuIndex === win.accountCount + folderEntry.index ? theme.accent : win.lineColor
+                                    radius: Math.min(4, theme.radius)
+                                }
+                                contentItem: RowLayout {
+                                    spacing: 6
+                                    Label { text: folderEntry.modelData.name === backend.folder ? "*" : " "; color: theme.accent; font.family: "monospace" }
+                                    Text {
+                                        id: folderLabel; objectName: "folderLabel"
+                                        Layout.fillWidth: true
+                                        text: folderEntry.modelData.label
+                                        textFormat: Text.PlainText; elide: Text.ElideRight
+                                        color: theme.foreground; font.family: "monospace"; font.pixelSize: 12
+                                    }
+                                }
+                            }
+                        }
                         Label { text: "// " + qsTr("ACTIONS"); color: theme.accent; font.bold: true; font.pixelSize: 12 }
-                        TerminalButton { Layout.fillWidth: true; text: qsTr("Add account"); selected: !win.inMessageList && win.menuIndex === backend.accounts.length + 1; enabled: !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = backend.accounts.length + 1; account.open() } }
-                        TerminalButton { Layout.fillWidth: true; text: qsTr("Refresh"); selected: !win.inMessageList && win.menuIndex === backend.accounts.length + 2; enabled: backend.connected && !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = backend.accounts.length + 2; backend.refresh() } }
-                        TerminalButton { Layout.fillWidth: true; text: qsTr("Compose"); selected: !win.inMessageList && win.menuIndex === backend.accounts.length + 3; enabled: backend.connected && !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = backend.accounts.length + 3; compose.open() } }
+                        TerminalButton { Layout.fillWidth: true; text: qsTr("Add account"); selected: !win.inMessageList && win.menuIndex === win.actionOffset; enabled: !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = win.actionOffset; account.open() } }
+                        TerminalButton { Layout.fillWidth: true; text: qsTr("Refresh"); selected: !win.inMessageList && win.menuIndex === win.actionOffset + 1; enabled: backend.connected && !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = win.actionOffset + 1; backend.refresh() } }
+                        TerminalButton { Layout.fillWidth: true; text: qsTr("Compose"); selected: !win.inMessageList && win.menuIndex === win.actionOffset + 2; enabled: backend.connected && !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = win.actionOffset + 2; compose.openFor("new") } }
                     }
                 }
                 Rectangle {
@@ -241,9 +346,9 @@ ApplicationWindow {
                         anchors.fill: parent; anchors.margins: 14; spacing: 10
                         RowLayout {
                             Layout.fillWidth: true
-                            Label { text: "// " + qsTr("INBOX"); color: theme.accent; font.bold: true; font.pixelSize: 12 }
-                            Item { Layout.fillWidth: true }
+                            Label { objectName: "folderTitle"; Layout.fillWidth: true; text: "// " + (backend.searchQuery !== "" ? qsTr("SEARCH: %1").arg(backend.searchQuery) : (backend.folderLabel || qsTr("INBOX"))).toUpperCase(); color: theme.accent; font.bold: true; font.pixelSize: 12; elide: Text.ElideRight; textFormat: Text.PlainText }
                             TerminalButton { objectName: "markAllButton"; text: qsTr("Mark all read"); enabled: backend.connected && !backend.busy; onClicked: markAllDialog.open() }
+                            TerminalButton { objectName: "clearSearchButton"; visible: backend.searchQuery !== ""; text: qsTr("Clear search"); enabled: backend.connected && !backend.busy; onClicked: backend.clearSearch() }
                             Label { text: backend.connected ? String(backend.messages.length) : "--"; color: theme.foreground; opacity: 0.6 }
                         }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.lineColor }
@@ -280,6 +385,7 @@ ApplicationWindow {
                                         RowLayout {
                                             Layout.fillWidth: true; spacing: 7
                                             Rectangle { objectName: "unreadDot"; Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: width / 2; color: theme.colors.red || theme.accent; visible: modelData.unread === true }
+                                            Label { visible: modelData.flagged === true; text: "★"; color: theme.accent; font.pixelSize: 12 }
                                             Label { Layout.fillWidth: true; text: modelData.from; elide: Text.ElideRight; font.bold: modelData.unread === true; color: theme.accent; textFormat: Text.PlainText }
                                         }
                                         Label { Layout.fillWidth: true; text: modelData.subject || qsTr("(No subject)"); elide: Text.ElideRight; textFormat: Text.PlainText }
@@ -287,20 +393,60 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            ScrollView {
-                                id: reader; objectName: "reader"
-                                SplitView.fillWidth: true; clip: true
-                                background: Rectangle { color: "transparent"; border.color: win.inReader ? theme.accent : win.lineColor; radius: Math.min(4, theme.radius) }
-                                ScrollBar.vertical: ScrollBar {
-                                    id: readerBar
-                                    stepSize: Math.min(1, 50 / Math.max(50, reader.contentHeight))
-                                }
-                                TextArea {
-                                    objectName: "readerText"
-                                    text: backend.body; readOnly: true; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
-                                    selectByMouse: true; font.family: "monospace"; placeholderText: text === "" ? qsTr("Select a message") : ""
-                                    onActiveFocusChanged: if (activeFocus && backend.connected && messages.currentIndex >= 0) { win.inMessageList = true; win.inReader = true }
-                                    background: Item {}
+                            Item {
+                                SplitView.fillWidth: true; SplitView.minimumWidth: 160
+                                ColumnLayout {
+                                    anchors.fill: parent; spacing: 4
+                                    Rectangle {
+                                        id: attachmentPanel; objectName: "attachmentPanel"
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: Math.min(attachmentList.count * 26, 78) + 6
+                                        visible: attachmentList.count > 0
+                                        color: win.panelColor; border.color: theme.accent; radius: Math.min(4, theme.radius)
+                                        ListView {
+                                            id: attachmentList; objectName: "attachmentList"
+                                            anchors.fill: parent; anchors.margins: 3
+                                            clip: true; spacing: 2
+                                            model: backend.messageDetails.attachments || []
+                                            delegate: ItemDelegate {
+                                                id: attachmentEntry
+                                                required property var modelData
+                                                width: ListView.view.width; height: 25
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: qsTr("Save attachment")
+                                                onClicked: {
+                                                    saveAttachmentDialog.attachmentUid = String(backend.messageDetails.uid || "")
+                                                    saveAttachmentDialog.attachmentIndex = modelData.index
+                                                    saveAttachmentDialog.attachmentName = modelData.filename
+                                                    saveAttachmentDialog.open()
+                                                }
+                                                background: Rectangle { color: attachmentEntry.hovered ? win.panelColor : "transparent"; radius: Math.min(3, theme.radius) }
+                                                contentItem: Label {
+                                                    text: "📎 " + modelData.filename + "  ·  " + (modelData.size > 1048576 ? (modelData.size / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(modelData.size / 1024)) + " KB")
+                                                    elide: Text.ElideMiddle; font.family: "monospace"; font.pixelSize: 11; color: theme.foreground
+                                                    textFormat: Text.PlainText
+                                                }
+                                            }
+                                        }
+                                    }
+                                    ScrollView {
+                                        id: reader; objectName: "reader"
+                                        Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                                        background: Rectangle { color: "transparent"; border.color: win.inReader ? theme.accent : win.lineColor; radius: Math.min(4, theme.radius) }
+                                        ScrollBar.vertical: ScrollBar {
+                                            id: readerBar
+                                            stepSize: Math.min(1, 50 / Math.max(50, reader.contentHeight))
+                                        }
+                                        Basic.TextArea {
+                                            id: readerText; objectName: "readerText"
+                                            text: backend.body; readOnly: true; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
+                                            placeholderText: qsTr("Select a message"); placeholderTextColor: theme.foreground
+                                            topPadding: 8; leftPadding: 10; rightPadding: 10; bottomPadding: 8
+                                            selectByMouse: true; font.family: "monospace"
+                                            onActiveFocusChanged: if (activeFocus && backend.connected && messages.currentIndex >= 0) { win.inMessageList = true; win.inReader = true }
+                                            background: Item {}
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -309,7 +455,7 @@ ApplicationWindow {
             }
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredHeight: 36; color: win.panelColor; border.color: win.lineColor
-                Label { anchors.fill: parent; leftPadding: 14; rightPadding: 14; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: win.inReader ? qsTr("Up/Down scroll  |  Left back to messages  |  F1 help") : qsTr("Arrow keys navigate  |  Enter select  |  F1 help  |  Ctrl+Q quit"); font.pixelSize: 11; opacity: 0.8 }
+                Label { anchors.fill: parent; leftPadding: 14; rightPadding: 14; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: win.savedNotice !== "" ? win.savedNotice : (win.inReader ? qsTr("Up/Down scroll  |  Left back to messages  |  F1 help") : qsTr("Arrow keys navigate  |  Enter select  |  F1 help  |  Ctrl+Q quit")); font.pixelSize: 11; opacity: 0.8 }
             }
         }
     }
@@ -318,7 +464,7 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape
         property string provider: "mailru"
         function moveFocus(direction) {
-            const all = [mailRuOption, gmailOption, manualOption, username, password, mailPasswordLink, googlePasswordLink, imap, imapPort, smtp, smtpPort, accountCancel, accountConnect]
+            const all = [mailRuOption, gmailOption, yandexOption, manualOption, username, password, mailPasswordLink, googlePasswordLink, yandexPasswordLink, imap, imapPort, smtp, smtpPort, accountCancel, accountConnect]
             const stops = all.filter(function(control) { return control.visible && control.enabled })
             if (!stops.length) return
             let index = stops.findIndex(function(control) { return control.activeFocus })
@@ -326,22 +472,29 @@ ApplicationWindow {
             stops[index].forceActiveFocus()
         }
         function horizontalFocus(direction) {
-            let group = [mailRuOption, gmailOption, manualOption]
+            let group = [mailRuOption, gmailOption, yandexOption, manualOption]
             if (accountCancel.activeFocus || accountConnect.activeFocus) group = [accountCancel, accountConnect]
             group = group.filter(function(control) { return control.visible && control.enabled })
             const index = group.findIndex(function(control) { return control.activeFocus })
             if (index >= 0) group[(index + direction + group.length) % group.length].forceActiveFocus()
         }
-        readonly property bool horizontalNavigation: mailRuOption.activeFocus || gmailOption.activeFocus || manualOption.activeFocus || accountCancel.activeFocus || accountConnect.activeFocus
-        readonly property string imapServer: provider === "mailru" ? "imap.mail.ru" : provider === "gmail" ? "imap.gmail.com" : imap.text
-        readonly property int imapPortNumber: provider !== "manual" ? 993 : Number(imapPort.text)
-        readonly property string smtpServer: provider === "mailru" ? "smtp.mail.ru" : provider === "gmail" ? "smtp.gmail.com" : smtp.text
-        readonly property int smtpPortNumber: provider !== "manual" ? 465 : Number(smtpPort.text)
+        readonly property bool horizontalNavigation: mailRuOption.activeFocus || gmailOption.activeFocus || yandexOption.activeFocus || manualOption.activeFocus || accountCancel.activeFocus || accountConnect.activeFocus
+        readonly property var presets: ({
+            "mailru": { imap: "imap.mail.ru", smtp: "smtp.mail.ru" },
+            "gmail": { imap: "imap.gmail.com", smtp: "smtp.gmail.com" },
+            "yandex": { imap: "imap.yandex.ru", smtp: "smtp.yandex.ru" }
+        })
+        readonly property var preset: presets[provider] || null
+        readonly property string imapServer: preset ? preset.imap : imap.text
+        readonly property int imapPortNumber: preset ? 993 : Number(imapPort.text)
+        readonly property string smtpServer: preset ? preset.smtp : smtp.text
+        readonly property int smtpPortNumber: preset ? 465 : Number(smtpPort.text)
         onOpened: {
             username.text = ""
             password.text = ""
             username.forceActiveFocus()
         }
+        onClosed: win.restoreFocus()
         Shortcut { sequence: "Up"; enabled: account.opened; onActivated: account.moveFocus(-1) }
         Shortcut { sequence: "Down"; enabled: account.opened; onActivated: account.moveFocus(1) }
         Shortcut { sequence: "Left"; enabled: account.opened && account.horizontalNavigation; onActivated: account.horizontalFocus(-1) }
@@ -349,14 +502,16 @@ ApplicationWindow {
         onAccepted: backend.connectAccount(username.text, password.text, imapServer, imapPortNumber, smtpServer, smtpPortNumber)
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
         ColumnLayout {
-            implicitWidth: Math.min(440, win.width - 100); spacing: 10
+            implicitWidth: Math.min(480, win.width - 100); spacing: 10
             Label { text: ">_ " + qsTr("Connect account"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.lineColor }
-            RowLayout {
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
                 TerminalButton { id: mailRuOption; objectName: "mailRuPreset"; text: "Mail.ru"; selected: account.provider === "mailru"; onClicked: account.provider = "mailru" }
                 TerminalButton { id: gmailOption; objectName: "gmailPreset"; text: "Gmail"; selected: account.provider === "gmail"; onClicked: account.provider = "gmail" }
+                TerminalButton { id: yandexOption; objectName: "yandexPreset"; text: qsTr("Yandex"); selected: account.provider === "yandex"; onClicked: account.provider = "yandex" }
                 TerminalButton { id: manualOption; objectName: "manualPreset"; text: qsTr("Other provider"); selected: account.provider === "manual"; onClicked: account.provider = "manual" }
-                Item { Layout.fillWidth: true }
             }
             TerminalField { id: username; objectName: "username"; Layout.fillWidth: true; placeholderText: qsTr("Email or username") }
             TerminalField { id: password; Layout.fillWidth: true; placeholderText: account.provider !== "manual" ? qsTr("App password") : qsTr("Password or app password"); echoMode: TextInput.Password }
@@ -370,7 +525,13 @@ ApplicationWindow {
                 text: qsTr("Create a Google app password")
                 onClicked: Qt.openUrlExternally("https://myaccount.google.com/apppasswords")
             }
-            Label { Layout.fillWidth: true; visible: account.provider === "gmail"; wrapMode: Text.Wrap; opacity: 0.7; font.pixelSize: 12; text: qsTr("Google requires 2-Step Verification for app passwords.") }
+            TerminalButton {
+                id: yandexPasswordLink; objectName: "yandexPasswordLink"; Layout.fillWidth: true; visible: account.provider === "yandex"
+                text: qsTr("Create a Yandex app password")
+                onClicked: Qt.openUrlExternally("https://id.yandex.ru/security/app-passwords")
+            }
+            Label { Layout.fillWidth: true; Layout.preferredWidth: 1; visible: account.provider === "gmail"; wrapMode: Text.Wrap; opacity: 0.7; font.pixelSize: 12; text: qsTr("Google requires 2-Step Verification for app passwords.") }
+            Label { Layout.fillWidth: true; Layout.preferredWidth: 1; visible: account.provider === "yandex"; wrapMode: Text.Wrap; opacity: 0.7; font.pixelSize: 12; text: qsTr("In Yandex Mail, enable IMAP access for mail clients and allow app passwords.") }
             RowLayout {
                 visible: account.provider === "manual"
                 TerminalField { id: imap; Layout.fillWidth: true; placeholderText: qsTr("IMAP server") }
@@ -395,6 +556,7 @@ ApplicationWindow {
         property string messageUid: ""
         property string messageSubject: ""
         onOpened: deleteCancel.forceActiveFocus()
+        onClosed: win.restoreFocus()
         Shortcut { sequence: "Left"; enabled: deleteDialog.opened; onActivated: deleteCancel.forceActiveFocus() }
         Shortcut { sequence: "Up"; enabled: deleteDialog.opened; onActivated: deleteCancel.forceActiveFocus() }
         Shortcut { sequence: "Right"; enabled: deleteDialog.opened && deleteConfirm.enabled; onActivated: deleteConfirm.forceActiveFocus() }
@@ -402,13 +564,13 @@ ApplicationWindow {
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
         ColumnLayout {
             implicitWidth: Math.min(440, win.width - 100); spacing: 12
-            Label { text: qsTr("Move message to trash?"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
+            Label { text: backend.folderSpecial === "trash" ? qsTr("Delete message permanently?") : qsTr("Move message to trash?"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
             Label { Layout.fillWidth: true; Layout.preferredWidth: 1; text: deleteDialog.messageSubject; textFormat: Text.PlainText; wrapMode: Text.Wrap }
-            Label { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("The message will be moved to the server's trash."); textFormat: Text.PlainText; wrapMode: Text.Wrap }
+            Label { Layout.fillWidth: true; Layout.preferredWidth: 1; text: backend.folderSpecial === "trash" ? qsTr("The message will be deleted from the server permanently.") : qsTr("The message will be moved to the server's trash."); textFormat: Text.PlainText; wrapMode: Text.Wrap }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 TerminalButton { id: deleteCancel; text: qsTr("Cancel"); onClicked: deleteDialog.close() }
-                TerminalButton { id: deleteConfirm; objectName: "confirmDelete"; text: qsTr("Move to trash"); enabled: backend.connected && !backend.busy; onClicked: { deleteDialog.close(); backend.deleteMessage(deleteDialog.messageUid) } }
+                TerminalButton { id: deleteConfirm; objectName: "confirmDelete"; text: backend.folderSpecial === "trash" ? qsTr("Delete") : qsTr("Move to trash"); enabled: backend.connected && !backend.busy; onClicked: { deleteDialog.close(); backend.deleteMessage(deleteDialog.messageUid) } }
             }
         }
     }
@@ -416,6 +578,7 @@ ApplicationWindow {
         id: markAllDialog; objectName: "markAllDialog"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
         closePolicy: Popup.CloseOnEscape
         onOpened: markAllCancel.forceActiveFocus()
+        onClosed: win.restoreFocus()
         Shortcut { sequence: "Left"; enabled: markAllDialog.opened; onActivated: markAllCancel.forceActiveFocus() }
         Shortcut { sequence: "Up"; enabled: markAllDialog.opened; onActivated: markAllCancel.forceActiveFocus() }
         Shortcut { sequence: "Right"; enabled: markAllDialog.opened && markAllConfirm.enabled; onActivated: markAllConfirm.forceActiveFocus() }
@@ -424,7 +587,7 @@ ApplicationWindow {
         ColumnLayout {
             implicitWidth: Math.min(440, win.width - 100); spacing: 12
             Label { text: qsTr("Mark all as read?"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
-            Label { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("All unread messages in this inbox will be marked as read on the server."); textFormat: Text.PlainText; wrapMode: Text.Wrap }
+            Label { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("All unread messages in this folder will be marked as read on the server."); textFormat: Text.PlainText; wrapMode: Text.Wrap }
             Label { Layout.fillWidth: true; Layout.preferredWidth: 1; text: backend.accountDetails.username || ""; textFormat: Text.PlainText; elide: Text.ElideRight }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
@@ -434,19 +597,86 @@ ApplicationWindow {
         }
     }
     Dialog {
-        id: compose; objectName: "compose"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
-        closePolicy: Popup.NoAutoClose
+        id: compose; objectName: "compose"; anchors.centerIn: Overlay.overlay; modal: true
+        padding: win.height < 360 ? 8 : 12
+        closePolicy: Popup.CloseOnEscape
+        // The dialog follows the window instead of keeping a fixed width.
+        width: Math.min(720, win.width - 24)
+        property string mode: "new"
+        property string inReplyTo: ""
+        property string references: ""
+        property var attachments: []
+        property bool showCc: false
+        function sendMessage() {
+            if (backend.busy || recipient.text.trim() === "") return
+            backend.send({to: recipient.text, cc: ccField.text, bcc: bccField.text, subject: subject.text, body: draft.text, inReplyTo: compose.inReplyTo, references: compose.references, attachments: compose.attachments})
+        }
+        function resetFields() {
+            recipient.text = ""; ccField.text = ""; bccField.text = ""; subject.text = ""; draft.text = ""
+            inReplyTo = ""; references = ""; attachments = []; showCc = false; mode = "new"
+        }
+        function quote(text) {
+            return String(text || "").split("\n").map(function(line) { return "> " + line }).join("\n")
+        }
+        function forwardHeader(details) {
+            return qsTr("---------- Forwarded message ----------") + "\n"
+                + qsTr("From: %1").arg(details.from || "") + "\n"
+                + qsTr("Date: %1").arg(details.date || "") + "\n"
+                + qsTr("Subject: %1").arg(details.subject || "") + "\n"
+                + qsTr("To: %1").arg((details.to || []).join(", "))
+        }
+        function fileName(url) {
+            const text = String(url)
+            return decodeURIComponent(text.substring(text.lastIndexOf("/") + 1))
+        }
+        function openFor(kind) {
+            const details = backend.messageDetails
+            if (kind !== "new" && details.uid === undefined) return
+            resetFields()
+            mode = kind
+            if (kind === "new") { open(); recipient.forceActiveFocus(); return }
+            if (kind === "forward") {
+                subject.text = details.subject ? "Fwd: " + details.subject : ""
+                draft.text = compose.forwardHeader(details) + "\n" + (details.body || "")
+            } else {
+                recipient.text = details.replyTo && details.replyTo.length ? details.replyTo[0] : (details.fromAddress || "")
+                subject.text = details.subject ? (details.subject.toLowerCase().indexOf("re:") === 0 ? details.subject : "Re: " + details.subject) : ""
+                if (kind === "replyAll") {
+                    const own = String(backend.accountDetails.username || "").toLowerCase()
+                    const seen = {}
+                    const copies = []
+                    const add = function(address) {
+                        const key = String(address || "").toLowerCase()
+                        if (!key || key === own || seen[key] || key === String(recipient.text).toLowerCase()) return
+                        seen[key] = true
+                        copies.push(address)
+                    }
+                    add(details.fromAddress)
+                    ;(details.to || []).forEach(add)
+                    ;(details.cc || []).forEach(add)
+                    ccField.text = copies.join(", ")
+                    showCc = copies.length > 0
+                }
+                inReplyTo = details.messageId || ""
+                references = ((details.references ? details.references + " " : "") + (details.messageId || "")).trim()
+                draft.text = "\n\n" + qsTr("On %1, %2 wrote:").arg(details.date || "").arg(details.from || "") + "\n" + compose.quote(details.body || "")
+            }
+            draft.cursorPosition = 0
+            open()
+            recipient.forceActiveFocus()
+        }
         onOpened: recipient.forceActiveFocus()
+        onClosed: win.restoreFocus()
         function moveFocus(direction) {
-            const stops = [recipient, subject, draft, composeCancel, composeSend].filter(function(control) { return control.visible && control.enabled })
+            const stops = [recipient, ccField, bccField, subject, draft, composeCancel, composeSend, attachButton, ccToggle].filter(function(control) { return control.visible && control.enabled })
             if (!stops.length) return
             let index = stops.findIndex(function(control) { return control.activeFocus })
             index = index < 0 ? 0 : (index + direction + stops.length) % stops.length
             stops[index].forceActiveFocus()
         }
-        readonly property bool horizontalNavigation: composeCancel.activeFocus || composeSend.activeFocus
+        readonly property bool horizontalNavigation: attachButton.activeFocus || ccToggle.activeFocus || composeCancel.activeFocus || composeSend.activeFocus
         function horizontalFocus(direction) {
-            const stops = [composeCancel, composeSend].filter(function(control) { return control.enabled })
+            const stops = [attachButton, ccToggle, composeCancel, composeSend].filter(function(control) { return control.visible && control.enabled })
             const index = stops.findIndex(function(control) { return control.activeFocus })
             if (index >= 0) stops[(index + direction + stops.length) % stops.length].forceActiveFocus()
         }
@@ -454,38 +684,234 @@ ApplicationWindow {
         Shortcut { sequence: "Down"; enabled: compose.opened && !draft.activeFocus; onActivated: compose.moveFocus(1) }
         Shortcut { sequence: "Ctrl+Up"; enabled: compose.opened; onActivated: compose.moveFocus(-1) }
         Shortcut { sequence: "Ctrl+Down"; enabled: compose.opened; onActivated: compose.moveFocus(1) }
+        Shortcut { sequence: "Shift+Up"; enabled: compose.opened; onActivated: compose.moveFocus(-1) }
+        Shortcut { sequence: "Shift+Down"; enabled: compose.opened; onActivated: compose.moveFocus(1) }
         Shortcut { sequence: "Left"; enabled: compose.opened && compose.horizontalNavigation; onActivated: compose.horizontalFocus(-1) }
         Shortcut { sequence: "Right"; enabled: compose.opened && compose.horizontalNavigation; onActivated: compose.horizontalFocus(1) }
+        Shortcut { sequence: "Escape"; enabled: compose.opened; onActivated: compose.close() }
+        Shortcut { sequence: "Ctrl+Return"; enabled: compose.opened; onActivated: compose.sendMessage() }
+        Shortcut { sequence: "Ctrl+Enter"; enabled: compose.opened; onActivated: compose.sendMessage() }
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
         ColumnLayout {
-            implicitWidth: Math.min(540, win.width - 100); spacing: 10
+            id: composeColumn; objectName: "composeColumn"
+            // Popup sizes its content item to the implicit width, so a zero-height
+            // spacer reserves exactly the dialog's usable width.
+            spacing: win.height < 360 ? 2 : 4
             Label { text: ">_ " + qsTr("Compose"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
+            Item { Layout.preferredWidth: Math.max(0, compose.availableWidth); Layout.preferredHeight: 0 }
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.lineColor }
             Label { Layout.fillWidth: true; visible: backend.error !== ""; text: backend.error; color: theme.colors.red || theme.accent; wrapMode: Text.Wrap; textFormat: Text.PlainText }
-            TerminalField { id: recipient; objectName: "recipient"; Layout.fillWidth: true; placeholderText: qsTr("To") }
-            TerminalField { id: subject; objectName: "subject"; Layout.fillWidth: true; placeholderText: qsTr("Subject") }
-            ScrollView {
-                Layout.fillWidth: true; Layout.preferredHeight: 200
-                TextArea { id: draft; objectName: "draft"; placeholderText: qsTr("Message"); wrapMode: TextEdit.Wrap; font.family: "monospace"; selectByMouse: true; background: Rectangle { color: theme.background; border.color: draft.activeFocus ? theme.accent : win.lineColor } }
+            Flickable {
+                id: fieldsScroll; objectName: "fieldsScroll"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.preferredHeight: Math.min(fieldsColumn.implicitHeight,
+                    Math.max(30, win.height - (win.height < 360 ? 140 : 145)))
+                clip: true
+                contentWidth: width
+                contentHeight: fieldsColumn.implicitHeight
+                function reveal(item) {
+                    const top = item.mapToItem(fieldsColumn, 0, 0).y
+                    const bottom = top + item.height
+                    if (top < contentY) contentY = Math.max(0, top)
+                    else if (bottom > contentY + height) contentY = Math.min(Math.max(0, contentHeight - height), bottom - height)
+                }
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ColumnLayout {
+                    id: fieldsColumn
+                    width: fieldsScroll.width
+                    spacing: 4
+                    TerminalField { id: recipient; objectName: "recipient"; Layout.fillWidth: true; Layout.preferredWidth: 1; placeholderText: qsTr("To"); onActiveFocusChanged: if (activeFocus) fieldsScroll.reveal(recipient) }
+                    RowLayout {
+                        visible: compose.showCc
+                        TerminalField { id: ccField; objectName: "ccField"; Layout.fillWidth: true; Layout.preferredWidth: 1; placeholderText: qsTr("Cc"); onActiveFocusChanged: if (activeFocus) fieldsScroll.reveal(ccField) }
+                        TerminalField { id: bccField; objectName: "bccField"; Layout.fillWidth: true; Layout.preferredWidth: 1; placeholderText: qsTr("Bcc"); onActiveFocusChanged: if (activeFocus) fieldsScroll.reveal(bccField) }
+                    }
+                    TerminalField { id: subject; objectName: "subject"; Layout.fillWidth: true; Layout.preferredWidth: 1; placeholderText: qsTr("Subject"); onActiveFocusChanged: if (activeFocus) fieldsScroll.reveal(subject) }
+                    Flickable {
+                        id: draftScroll; objectName: "draftScroll"
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: Math.max(40, Math.min(compose.attachments.length > 0 ? 100 : 170,
+                            win.height - 300))
+                        clip: true
+                        contentWidth: width
+                        contentHeight: draft.height
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        Basic.TextArea {
+                            id: draft; objectName: "draft"
+                            width: draftScroll.width
+                            height: Math.max(draftScroll.height, implicitHeight)
+                            placeholderText: qsTr("Message"); placeholderTextColor: theme.foreground
+                            topPadding: 8; leftPadding: 10; rightPadding: 10; bottomPadding: 8
+                            wrapMode: TextEdit.Wrap; font.family: "monospace"; selectByMouse: true
+                            background: Rectangle { color: theme.background; border.color: draft.activeFocus ? theme.accent : win.lineColor }
+                            onActiveFocusChanged: if (activeFocus) fieldsScroll.reveal(draftScroll)
+                            Keys.onPressed: function(event) {
+                                if (event.key === Qt.Key_Up && (event.modifiers & Qt.ShiftModifier)) {
+                                    compose.moveFocus(-1); event.accepted = true
+                                } else if (event.key === Qt.Key_Down && (event.modifiers & Qt.ShiftModifier)) {
+                                    compose.moveFocus(1); event.accepted = true
+                                }
+                            }
+                            function revealCursor() {
+                                const top = cursorRectangle.y
+                                const bottom = top + cursorRectangle.height
+                                const maxY = Math.max(0, draftScroll.contentHeight - draftScroll.height)
+                                if (top < draftScroll.contentY) draftScroll.contentY = Math.max(0, top)
+                                else if (bottom > draftScroll.contentY + draftScroll.height) draftScroll.contentY = Math.min(maxY, bottom - draftScroll.height)
+                            }
+                            // Height and contentHeight settle after the key event, so defer.
+                            onCursorRectangleChanged: Qt.callLater(revealCursor)
+                            onHeightChanged: if (activeFocus) Qt.callLater(revealCursor)
+                        }
+                    }
+                    Rectangle {
+                        id: attachPanel; objectName: "attachPanel"
+                        visible: compose.attachments.length > 0
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: attachHeader.implicitHeight + Math.min(compose.attachments.length, 3) * 20 + 18
+                        color: win.panelColor; border.color: theme.accent; radius: Math.min(4, theme.radius)
+                        ColumnLayout {
+                            anchors.fill: parent; anchors.margins: 6; spacing: 2
+                            Label {
+                                id: attachHeader; Layout.fillWidth: true
+                                text: qsTr("Attachments: %1").arg(compose.attachments.length)
+                                color: theme.accent; font.bold: true; font.pixelSize: 11
+                            }
+                            ListView {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.min(compose.attachments.length, 3) * 20
+                                clip: true; model: compose.attachments; spacing: 1
+                                delegate: Label {
+                                    required property var modelData
+                                    width: ListView.view.width; height: 20
+                                    text: "📎 " + compose.fileName(modelData)
+                                    elide: Text.ElideMiddle; font.pixelSize: 11
+                                    verticalAlignment: Text.AlignVCenter; textFormat: Text.PlainText
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            Label { Layout.fillWidth: true; text: qsTr("Tab or Ctrl+Up/Down moves between fields"); opacity: 0.7; font.pixelSize: 12; wrapMode: Text.Wrap }
+            RowLayout {
+                id: buttonRow
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: 0
+                TerminalButton { id: attachButton; objectName: "attachButton"; text: qsTr("Attach"); font.pixelSize: 12; padding: 4; onClicked: attachDialog.open() }
+                TerminalButton { id: ccToggle; objectName: "ccToggle"; text: compose.showCc ? qsTr("Hide Cc") : qsTr("Cc"); font.pixelSize: 12; padding: 4; onClicked: compose.showCc = !compose.showCc }
+                Item { Layout.fillWidth: true }
+            }
+            RowLayout {
+                id: actionRow
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredWidth: 0
+                Item { Layout.fillWidth: true }
+                TerminalButton { id: composeCancel; objectName: "composeCancel"; text: qsTr("Cancel"); font.pixelSize: 12; padding: 4; onClicked: compose.close() }
+                TerminalButton { id: composeSend; objectName: "composeSend"; text: qsTr("Send"); font.pixelSize: 12; padding: 4; enabled: !backend.busy && recipient.text.trim() !== ""; onClicked: compose.sendMessage() }
+            }
+        }
+    }
+    FileDialog {
+        id: attachDialog; title: qsTr("Attach files"); fileMode: FileDialog.OpenFiles
+        onAccepted: compose.attachments = selectedFiles
+    }
+    FileDialog {
+        id: saveAttachmentDialog; title: qsTr("Save attachment"); fileMode: FileDialog.SaveFile
+        property string attachmentUid: ""
+        property int attachmentIndex: 0
+        property string attachmentName: ""
+        currentFolder: "file://" + backend.downloadDir
+        currentFile: "file://" + backend.downloadDir + "/" + attachmentName
+        onAccepted: backend.saveAttachment(attachmentUid, attachmentIndex, selectedFile)
+    }
+    Dialog {
+        id: searchDialog; objectName: "searchDialog"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
+        closePolicy: Popup.CloseOnEscape
+        onOpened: { searchInput.text = backend.searchQuery; searchInput.forceActiveFocus() }
+        onClosed: win.restoreFocus()
+        background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
+        ColumnLayout {
+            implicitWidth: Math.min(440, win.width - 100); spacing: 10
+            Label { text: ">_ " + qsTr("Search"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
+            TerminalField {
+                id: searchInput; objectName: "searchInput"; Layout.fillWidth: true
+                placeholderText: qsTr("Text to search in this folder")
+                onAccepted: if (text.trim() !== "") { backend.search(text); searchDialog.close() }
+            }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                TerminalButton { id: composeCancel; objectName: "composeCancel"; text: qsTr("Cancel"); onClicked: compose.close() }
-                TerminalButton { id: composeSend; objectName: "composeSend"; text: qsTr("Send"); enabled: !backend.busy && recipient.text.trim() !== ""; onClicked: backend.send(recipient.text, subject.text, draft.text) }
+                TerminalButton { text: qsTr("Cancel"); onClicked: searchDialog.close() }
+                TerminalButton { objectName: "searchConfirm"; text: qsTr("Search"); enabled: searchInput.text.trim() !== "" && backend.connected && !backend.busy; onClicked: { backend.search(searchInput.text); searchDialog.close() } }
+            }
+        }
+    }
+    Dialog {
+        id: moveDialog; objectName: "moveDialog"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
+        closePolicy: Popup.CloseOnEscape
+        property string uid: ""
+        property var targets: []
+        function openFor(messageUid) {
+            uid = messageUid
+            targets = backend.folders.filter(function(folder) { return folder.name !== backend.folder })
+            moveList.currentIndex = targets.length > 0 ? 0 : -1
+            open()
+        }
+        function choose(index) {
+            if (index < 0 || index >= targets.length) return
+            backend.moveMessage(uid, targets[index].name)
+            close()
+        }
+        onOpened: moveList.forceActiveFocus()
+        onClosed: win.restoreFocus()
+        Shortcut { sequence: "Up"; enabled: moveDialog.opened; onActivated: moveList.decrementCurrentIndex() }
+        Shortcut { sequence: "Down"; enabled: moveDialog.opened; onActivated: moveList.incrementCurrentIndex() }
+        Shortcut { sequence: "Return"; enabled: moveDialog.opened; onActivated: moveDialog.choose(moveList.currentIndex) }
+        Shortcut { sequence: "Enter"; enabled: moveDialog.opened; onActivated: moveDialog.choose(moveList.currentIndex) }
+        background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
+        ColumnLayout {
+            implicitWidth: Math.min(420, win.width - 100); spacing: 10
+            Label { text: ">_ " + qsTr("Move message"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
+            ListView {
+                id: moveList; objectName: "moveList"
+                Layout.fillWidth: true; Layout.preferredHeight: Math.min(Math.max(moveDialog.targets.length * 30, 30), 240)
+                clip: true; spacing: 2; model: moveDialog.targets
+                delegate: ItemDelegate {
+                    required property int index
+                    required property var modelData
+                    width: ListView.view.width; height: 30
+                    onClicked: moveDialog.choose(index)
+                    background: Rectangle {
+                        color: ListView.isCurrentItem ? win.panelColor : "transparent"
+                        border.color: ListView.isCurrentItem ? theme.accent : win.lineColor
+                        radius: Math.min(4, theme.radius)
+                    }
+                    contentItem: Label { text: modelData.label; elide: Text.ElideRight; textFormat: Text.PlainText; font.pixelSize: 12 }
+                }
+            }
+            Label { Layout.fillWidth: true; visible: moveDialog.targets.length === 0; text: qsTr("No other folders on the server."); opacity: 0.7; wrapMode: Text.Wrap }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                TerminalButton { text: qsTr("Cancel"); onClicked: moveDialog.close() }
             }
         }
     }
     // While the window is active, verify the server and retry transient failures.
     Timer {
         interval: 60000; repeat: true
-        running: win.active && backend.hasAccount && (backend.connected || backend.retryable) && !account.opened && !compose.opened && !deleteDialog.opened && !markAllDialog.opened
+        running: win.active && backend.hasAccount && (backend.connected || backend.retryable) && !account.opened && !compose.opened && !deleteDialog.opened && !markAllDialog.opened && !searchDialog.opened && !moveDialog.opened
         onTriggered: if (!backend.busy) backend.refresh()
     }
-    Connections { target: backend; function onAccountsChanged() { if (backend.activeAccount >= 0) win.menuIndex = backend.activeAccount; else win.menuIndex = Math.min(win.menuIndex, backend.accounts.length + 3) } }
-    Connections { target: backend; function onChanged() { if (!backend.connected) { win.inReader = false; win.inMessageList = false } } }
+    Timer { id: noticeTimer; interval: 6000; onTriggered: win.savedNotice = "" }
+    Connections { target: backend; function onAccountsChanged() { if (backend.activeAccount >= 0) win.menuIndex = backend.activeAccount; else win.menuIndex = Math.min(win.menuIndex, win.actionOffset + 2) } }
+    Connections { target: backend; function onChanged() { if (backend.error !== "") win.pendingCompose = ""; if (!backend.connected) { win.inReader = false; win.inMessageList = false } } }
     Connections { target: backend; function onMessagesChanged() { win.syncMessages() } }
-    Connections { target: backend; function onSent() { compose.close(); recipient.clear(); subject.clear(); draft.clear() } }
+    Connections { target: backend; function onSent() { compose.resetFields(); compose.close() } }
+    Connections { target: backend; function onMessageRead() { if (win.pendingCompose !== "") { const kind = win.pendingCompose; win.pendingCompose = ""; compose.openFor(kind) } } }
+    Connections { target: backend; function onAttachmentSaved(path) { win.savedNotice = qsTr("Saved: %1").arg(path); noticeTimer.restart() } }
     Popup {
         id: help; objectName: "help"; anchors.centerIn: Overlay.overlay; modal: true; focus: true; padding: 24
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
@@ -495,8 +921,14 @@ ApplicationWindow {
             Label { text: qsTr("In a message: Up/Down — scroll; Left — back") }
             Label { text: qsTr("In dialogs: Up/Down — move; Left/Right — buttons") }
             Label { text: qsTr("Ctrl+O — connect account") }
-            Label { text: qsTr("Ctrl+R — refresh inbox") }
+            Label { text: qsTr("Ctrl+R — refresh folder") }
             Label { text: qsTr("Ctrl+N — compose") }
+            Label { text: qsTr("Ctrl+F — search this folder; Esc — clear search") }
+            Label { text: qsTr("R — reply; G — reply all; F — forward") }
+            Label { text: qsTr("M — move to folder; A — archive") }
+            Label { text: qsTr("U — read or unread; S — star") }
+            Label { text: qsTr("Compose: Ctrl+Enter — send; Esc — cancel") }
+            Label { text: qsTr("Compose: Tab / Ctrl+Up/Down / Shift+Up/Down — move between fields") }
             Label { text: qsTr("Delete / Backspace — move message to trash") }
             Label { text: qsTr("Ctrl+Shift+R — mark all as read") }
             Label { text: qsTr("F1 — show or hide shortcuts") }

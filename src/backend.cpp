@@ -3,6 +3,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTimer>
+#include <QUrl>
+#include <QStandardPaths>
 
 namespace {
 bool validAccount(const QVariantMap &account) {
@@ -21,6 +23,7 @@ bool sameAccount(const QVariantMap &a, const QVariantMap &b) {
 
 Backend::Backend(QObject *parent, const QString &secretTool, const QString &python)
     : QObject(parent), m_secretTool(secretTool), m_python(python) {
+    resetFolders();
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
             m_error = tr("Could not start Python 3"); m_connected = false;
@@ -30,7 +33,8 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
     connect(&m_process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this](int code, QProcess::ExitStatus status) {
         const auto result = QJsonDocument::fromJson(m_process.readAllStandardOutput()).object().toVariantMap();
         if (status != QProcess::NormalExit || code != 0 || !result.value("ok").toBool()) {
-            const bool connectionError = result.value("connection_error").toBool() || status != QProcess::NormalExit;
+            const bool authenticationError = result.value("authentication_error").toBool();
+            const bool connectionError = (result.value("connection_error").toBool() && !authenticationError) || status != QProcess::NormalExit;
             const bool mutation = m_action == "delete" || m_action == "mark_all_read";
             if (m_action == "send" || mutation) m_preserveOperationError = true;
             if (!m_preserveOperationError || m_action == "send" || mutation)
@@ -41,13 +45,20 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
             if (mutation) { m_pendingReconnect = true; emit messageRead(); }
         } else {
             if (!m_preserveOperationError || m_action == "send") m_error.clear();
-            if (m_action == "inbox") {
+            if (m_action == "inbox" || m_action == "search") {
                 m_messages = result.value("messages").toList();
                 m_unreadOmitted = qMax(0, result.value("unreadOmitted").toInt());
                 emit messagesChanged();
+                if (m_action == "search") {
+                    const QString query = result.value("search").toString();
+                    if (query != m_searchQuery) { m_searchQuery = query; emit searchChanged(); }
+                }
+                if (updateFolders(result.value("folders").toList()))
+                    QTimer::singleShot(0, this, &Backend::refresh);
                 m_connected = !m_networkDown; m_retryable = m_networkDown;
                 if (m_saveAfterLogin) { m_saveAfterLogin = false; rememberAccount(); storeAccount(); }
             } else if (m_action == "read") {
+                m_messageDetails = result;
                 m_body = result.value("body").toString();
                 for (auto &entry : m_messages) {
                     auto message = entry.toMap();
@@ -60,7 +71,39 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
                 emit messagesChanged();
                 emit messageRead();
             }
-            else if (m_action == "send") { m_preserveOperationError = false; emit sent(); }
+            else if (m_action == "send") {
+                m_preserveOperationError = false;
+                if (!result.value("sentCopyError").toString().isEmpty())
+                    m_error = tr("Message sent, but a copy was not saved in Sent.");
+                emit sent();
+            }
+            else if (m_action == "move") {
+                for (int i = 0; i < m_messages.size(); ++i) {
+                    const auto message = m_messages.at(i).toMap();
+                    if (message.value("uid").toString() == m_operationUid) {
+                        m_messages.removeAt(i);
+                        break;
+                    }
+                }
+                if (m_readUid == m_operationUid) { m_body.clear(); m_messageDetails.clear(); }
+                emit messagesChanged();
+            }
+            else if (m_action == "flag") {
+                for (int i = 0; i < m_messages.size(); ++i) {
+                    auto message = m_messages.at(i).toMap();
+                    if (message.value("uid").toString() != m_operationUid) continue;
+                    if (result.value("flag").toString() == "seen")
+                        message.insert("unread", !result.value("value").toBool());
+                    else
+                        message.insert("flagged", result.value("value").toBool());
+                    m_messages[i] = message;
+                    break;
+                }
+                emit messagesChanged();
+            }
+            else if (m_action == "attachment") {
+                emit attachmentSaved(result.value("path").toString());
+            }
             else if (m_action == "delete" || m_action == "mark_all_read") {
                 m_preserveOperationError = false;
                 if (m_action == "delete") m_body.clear();
@@ -130,6 +173,10 @@ QVariantMap Backend::accountDetails() const {
     details.remove("password");
     return details;
 }
+QString Backend::downloadDir() const {
+    const QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    return downloads.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::HomeLocation) : downloads;
+}
 void Backend::restoreAccount() {
     if (busy() || !m_account.isEmpty()) return;
     m_secretAction = "lookup";
@@ -166,12 +213,78 @@ void Backend::secretFailure() {
         : tr("Could not access the system keyring. Connect the account again.");
     emit changed();
 }
+void Backend::selectFolder(const QString &name) {
+    if (busy() || m_account.isEmpty() || !m_connected || name.isEmpty() || name == m_folder) return;
+    bool known = false;
+    QString label, special;
+    for (const auto &entry : m_folders) {
+        const QVariantMap folder = entry.toMap();
+        if (folder.value("name").toString() == name) {
+            known = true; label = folder.value("label").toString(); special = folder.value("special").toString();
+            break;
+        }
+    }
+    if (!known) return;
+    m_folder = name; m_folderLabel = label; m_folderSpecial = special;
+    m_messages.clear(); m_unreadOmitted = 0; m_body.clear(); m_error.clear(); m_messageDetails.clear();
+    if (!m_searchQuery.isEmpty()) { m_searchQuery.clear(); emit searchChanged(); }
+    emit folderChanged();
+    emit messagesChanged();
+    run("inbox", {{"folder", m_folder}});
+}
+void Backend::resetFolders() {
+    m_folder = QStringLiteral("INBOX");
+    m_folderLabel = tr("Inbox");
+    m_folderSpecial = QStringLiteral("inbox");
+    m_folders = QVariantList{QVariantMap{{"name", "INBOX"}, {"label", tr("Inbox")}, {"special", "inbox"}}};
+    emit foldersChanged();
+    emit folderChanged();
+}
+// Takes the server's folder list; true means the current folder is gone and
+// the inbox has to be read again.
+bool Backend::updateFolders(const QVariantList &folders) {
+    if (folders.isEmpty()) return false;
+    QVariantList cleaned;
+    bool hasInbox = false;
+    for (const auto &entry : folders) {
+        const QVariantMap folder = entry.toMap();
+        const QString name = folder.value("name").toString();
+        if (name.isEmpty()) continue;
+        if (name.compare("INBOX", Qt::CaseInsensitive) == 0) hasInbox = true;
+        cleaned.append(QVariantMap{{"name", name},
+                                   {"label", folder.value("label").toString().isEmpty() ? name : folder.value("label").toString()},
+                                   {"special", folder.value("special").toString()}});
+    }
+    if (cleaned.isEmpty()) return false;
+    if (!hasInbox) cleaned.prepend(QVariantMap{{"name", "INBOX"}, {"label", tr("Inbox")}, {"special", "inbox"}});
+    if (cleaned != m_folders) { m_folders = cleaned; emit foldersChanged(); }
+    bool found = false;
+    QString label, special;
+    for (const auto &entry : m_folders) {
+        const QVariantMap folder = entry.toMap();
+        if (folder.value("name").toString() == m_folder) {
+            label = folder.value("label").toString(); special = folder.value("special").toString(); found = true;
+            break;
+        }
+    }
+    const bool fellBack = !found;
+    if (fellBack) {
+        m_folder = QStringLiteral("INBOX"); label = tr("Inbox"); special = QStringLiteral("inbox");
+    }
+    if (label != m_folderLabel || special != m_folderSpecial || fellBack) {
+        m_folderLabel = label; m_folderSpecial = special;
+        emit folderChanged();
+    }
+    return fellBack;
+}
 void Backend::selectAccount(int index) {
     if (busy() || index < 0 || index >= m_accounts.size() || index == m_activeAccount) return;
     m_activeAccount = index;
     m_account = m_accounts.at(index).toMap();
     m_connected = false; m_retryable = false; m_pendingReconnect = false; m_preserveOperationError = false;
-    m_messages.clear(); m_unreadOmitted = 0; m_body.clear(); m_error.clear();
+    m_messages.clear(); m_unreadOmitted = 0; m_body.clear(); m_error.clear(); m_messageDetails.clear();
+    if (!m_searchQuery.isEmpty()) { m_searchQuery.clear(); emit searchChanged(); }
+    resetFolders();
     m_saveAfterLogin = true;
     emit accountsChanged();
     emit messagesChanged();
@@ -187,13 +300,48 @@ void Backend::connectAccount(const QString &user, const QString &password, const
     }
     m_activeAccount = -1;
     emit accountsChanged();
-    m_connected = false; m_retryable = false; m_pendingReconnect = false; m_preserveOperationError = false; m_messages.clear(); m_unreadOmitted = 0; m_body.clear();
+    m_connected = false; m_retryable = false; m_pendingReconnect = false; m_preserveOperationError = false; m_messages.clear(); m_unreadOmitted = 0; m_body.clear(); m_messageDetails.clear();
+    if (!m_searchQuery.isEmpty()) { m_searchQuery.clear(); emit searchChanged(); }
+    resetFolders();
     emit messagesChanged();
     m_account = {{"username", user}, {"password", password}, {"imapHost", imap}, {"imapPort", imapPort}, {"smtpHost", smtp}, {"smtpPort", smtpPort}};
     m_saveAfterLogin = true;
     refresh();
 }
-void Backend::refresh() { run("inbox"); }
+void Backend::refresh() {
+    if (!m_searchQuery.isEmpty()) run("search", {{"query", m_searchQuery}, {"folder", m_folder}});
+    else run("inbox", {{"folder", m_folder}});
+}
+void Backend::search(const QString &query) {
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty()) { clearSearch(); return; }
+    if (busy() || !m_connected || trimmed.size() > 500) return;
+    run("search", {{"query", trimmed}, {"folder", m_folder}});
+}
+void Backend::clearSearch() {
+    if (m_searchQuery.isEmpty()) return;
+    m_searchQuery.clear();
+    emit searchChanged();
+    if (m_connected) refresh();
+}
+void Backend::moveMessage(const QString &uid, const QString &target) {
+    if (busy() || !m_connected || uid.isEmpty() || target.isEmpty()) return;
+    run("move", {{"uid", uid}, {"target", target}, {"folder", m_folder}});
+}
+void Backend::setFlag(const QString &uid, const QString &flag, bool value) {
+    if (busy() || !m_connected || uid.isEmpty()) return;
+    run("flag", {{"uid", uid}, {"flag", flag}, {"value", value}, {"folder", m_folder}});
+}
+void Backend::saveAttachment(const QString &uid, int index, const QString &url) {
+    if (busy() || !m_connected) return;
+    const QString path = QUrl(url).toLocalFile();
+    if (path.isEmpty()) {
+        m_error = tr("Could not save the attachment.");
+        emit changed();
+        return;
+    }
+    run("attachment", {{"uid", uid}, {"index", index}, {"path", path}, {"folder", m_folder}});
+}
 void Backend::reconnect() { m_networkDown = false; refresh(); }
 void Backend::networkOffline() {
     if (!hasAccount()) return;
@@ -213,10 +361,19 @@ void Backend::runPendingReconnect() {
     m_pendingReconnect = false;
     refresh();
 }
-void Backend::read(const QString &uid) { m_body.clear(); run("read", {{"uid", uid}}); }
-void Backend::deleteMessage(const QString &uid) { run("delete", {{"uid", uid}}); }
-void Backend::markAllRead() { run("mark_all_read"); }
-void Backend::send(const QString &to, const QString &subject, const QString &body) { run("send", {{"to", to}, {"subject", subject}, {"body", body}}); }
+void Backend::read(const QString &uid) { m_body.clear(); m_messageDetails.clear(); run("read", {{"uid", uid}, {"folder", m_folder}}); }
+void Backend::deleteMessage(const QString &uid) { run("delete", {{"uid", uid}, {"folder", m_folder}}); }
+void Backend::markAllRead() { run("mark_all_read", {{"folder", m_folder}}); }
+void Backend::send(const QVariantMap &message) {
+    QVariantMap request = message;
+    QVariantList paths;
+    for (const auto &entry : message.value("attachments").toList()) {
+        const QString path = QUrl(entry.toString()).toLocalFile();
+        if (!path.isEmpty()) paths.append(path);
+    }
+    request.insert("attachments", paths);
+    run("send", request);
+}
 void Backend::run(const QString &action, const QVariantMap &extra) {
     if (busy() || m_account.isEmpty()) return;
     QFile script(":/mail.py");
@@ -225,6 +382,7 @@ void Backend::run(const QString &action, const QVariantMap &extra) {
     for (auto it = extra.cbegin(); it != extra.cend(); ++it) request.insert(it.key(), it.value());
     request.insert("action", action); m_action = action;
     if (action == "read") m_readUid = extra.value("uid").toString();
+    if (action == "read" || action == "move" || action == "flag") m_operationUid = extra.value("uid").toString();
     if (action == "send" || action == "delete" || action == "mark_all_read") m_preserveOperationError = false;
     if (!m_preserveOperationError) m_error.clear();
     if (action == "send" || action == "delete" || action == "mark_all_read")

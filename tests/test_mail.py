@@ -1,4 +1,7 @@
+import base64
 import importlib.util
+import os
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 from pathlib import Path
@@ -41,6 +44,43 @@ class MailTest(unittest.TestCase):
         self.assertFalse(result['messages'][0]['unread'])
         self.assertEqual(result['unreadOmitted'], 0)
         self.assertEqual(sum(call.args[0] == 'fetch' for call in client.uid.call_args_list), 2)
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_html_only_message_is_read_as_text(self, factory):
+        client = factory.return_value.__enter__.return_value
+        html = '<html><head><style>p{color:red}</style><title>skip me</title></head><body><h1>Hello</h1><p>World &amp; <b>friends</b></p><script>evil()</script><ul><li>one</li><li>two</li></ul></body></html>'
+        raw = ('From: sender@example.test\r\nSubject: html\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n' + html).encode('utf-8')
+        client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 400)']), ('OK', [(b'body', raw)])]
+        body = mail.main({**self.req, 'action': 'read', 'uid': '1'})['body']
+        self.assertIn('Hello', body)
+        self.assertIn('World & friends', body)
+        self.assertIn('- one', body)
+        self.assertNotIn('evil', body)
+        self.assertNotIn('skip me', body)
+        self.assertNotIn('<', body)
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_multipart_alternative_prefers_plain_text(self, factory):
+        client = factory.return_value.__enter__.return_value
+        raw = (b'From: sender@example.test\r\nSubject: both\r\nMIME-Version: 1.0\r\n'
+               b'Content-Type: multipart/alternative; boundary="b"\r\n\r\n'
+               b'--b\r\nContent-Type: text/plain; charset=cp1251\r\nContent-Transfer-Encoding: base64\r\n\r\n'
+               + base64.b64encode('Привет'.encode('cp1251')) + b'\r\n'
+               b'--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>HTML</p>\r\n--b--\r\n')
+        client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 400)']), ('OK', [(b'body', raw)])]
+        body = mail.main({**self.req, 'action': 'read', 'uid': '1'})['body']
+        self.assertEqual(body, 'Привет')
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_html_alternative_is_used_when_plain_is_missing(self, factory):
+        client = factory.return_value.__enter__.return_value
+        raw = (b'From: sender@example.test\r\nSubject: html\r\nMIME-Version: 1.0\r\n'
+               b'Content-Type: multipart/alternative; boundary="b"\r\n\r\n'
+               b'--b\r\nContent-Type: text/html; charset=x-unknown\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n'
+               b'<p>Hello=20again</p>\r\n--b--\r\n')
+        client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 400)']), ('OK', [(b'body', raw)])]
+        body = mail.main({**self.req, 'action': 'read', 'uid': '1'})['body']
+        self.assertEqual(body, 'Hello again')
 
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_opening_message_marks_it_read(self, factory):
@@ -112,13 +152,185 @@ class MailTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'some may have changed'):
             mail.main({**self.req, 'action':'mark_all_read'})
 
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
     @patch.object(mail.smtplib, 'SMTP')
-    def test_send_requires_starttls_before_login(self, factory):
+    def test_send_requires_starttls_before_login(self, factory, imap_factory):
         client = factory.return_value
+        imap_factory.return_value.__enter__.return_value.list.return_value = ('OK', [])
         self.assertTrue(mail.main({**self.req, 'action':'send', 'to':'other@example.test', 'subject':'Hello', 'body':'Hi'})['sent'])
         names = [call[0] for call in client.method_calls]
         self.assertLess(names.index('starttls'), names.index('login'))
         client.send_message.assert_called_once()
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_folders_are_decoded_and_sorted(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.list.return_value = ('OK', [
+            b'(\\HasNoChildren \\Trash) "/" "&BCMENAQwBDsEUQQ9BD0ESwQ1-"',
+            b'(\\HasNoChildren) "/" "My Folder"',
+            b'(\\Noselect \\HasChildren) "/" "[Gmail]"',
+            b'(\\HasNoChildren \\Sent) "/" "&BB4EQgQ,BEAEMAQyBDsENQQ9BD0ESwQ1-"',
+            b'(\\HasNoChildren) "/" INBOX',
+        ])
+        folders = mail.main({**self.req, 'action':'folders'})['folders']
+        self.assertEqual([folder['label'] for folder in folders], ['INBOX', 'Отправленные', 'Удалённые', 'My Folder'])
+        self.assertEqual([folder['special'] for folder in folders], ['inbox', 'sent', 'trash', ''])
+        # The token keeps the quotes LIST wrote, so it can go back in a command.
+        self.assertEqual(folders[3]['name'], '"My Folder"')
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_inbox_reads_the_requested_folder(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.uid.side_effect = [('OK', [b'']), ('OK', [b''])]
+        client.list.return_value = ('OK', [b'(\\HasNoChildren \\Sent) "/" "Sent Items"'])
+        result = mail.main({**self.req, 'action':'inbox', 'folder':'"Sent Items"'})
+        client.select.assert_called_once_with('"Sent Items"', readonly=True)
+        self.assertEqual(result['messages'], [])
+        self.assertEqual(result['folders'][0]['label'], 'Sent Items')
+
+    def test_folder_name_with_control_characters_is_rejected(self):
+        with self.assertRaises(ValueError):
+            mail.main({**self.req, 'action':'inbox', 'folder':'INBOX\r\nA2 DELETE INBOX'})
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_delete_in_trash_is_permanent(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.list.return_value = ('OK', [b'(\\HasNoChildren \\Trash) "/" Trash', b'(\\HasNoChildren) "/" INBOX'])
+        client.select.return_value = ('OK', [b'10'])
+        client.capabilities = ('MOVE', 'UIDPLUS')
+        client.uid.side_effect = [('OK', [b'1 (UID 42)']), ('OK', [b'ok']), ('OK', [b'ok'])]
+        result = mail.main({**self.req, 'action':'delete', 'uid':'42', 'folder':'Trash'})
+        self.assertTrue(result['deleted'])
+        self.assertTrue(result['permanent'])
+        self.assertEqual([call.args[0] for call in client.uid.call_args_list], ['fetch', 'store', 'expunge'])
+        client.uid.assert_any_call('expunge', '42')
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    @patch.object(mail.smtplib, 'SMTP_SSL')
+    def test_sent_copy_is_appended_to_the_sent_folder(self, smtp_factory, imap_factory):
+        imap_client = imap_factory.return_value.__enter__.return_value
+        imap_client.list.return_value = ('OK', [b'(\\HasNoChildren \\Sent) "/" Sent'])
+        imap_client.append.return_value = ('OK', [b'ok'])
+        result = mail.main({**self.req, 'smtpPort':465, 'action':'send', 'to':'other@example.test', 'subject':'Hello', 'body':'Hi'})
+        self.assertTrue(result['sent'])
+        self.assertTrue(result['sentCopySaved'])
+        imap_client.append.assert_called_once()
+        args = imap_client.append.call_args.args
+        self.assertEqual(args[0], 'Sent')
+        self.assertEqual(args[1], r'(\Seen)')
+        self.assertIn(b'Subject: Hello', args[3])
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    @patch.object(mail.smtplib, 'SMTP_SSL')
+    def test_send_stays_sent_when_the_copy_fails(self, smtp_factory, imap_factory):
+        imap_factory.return_value.__enter__.return_value.login.side_effect = OSError('imap down')
+        result = mail.main({**self.req, 'smtpPort':465, 'action':'send', 'to':'other@example.test', 'subject':'Hello', 'body':'Hi'})
+        self.assertTrue(result['sent'])
+        self.assertFalse(result['sentCopySaved'])
+        self.assertIn('imap down', result['sentCopyError'])
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_search_uses_utf8_and_fetches_summaries(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.uid.side_effect = [
+            ('OK', [b'5 6']),
+            ('OK', [(b'7 (UID 6 FLAGS (\\Seen))', b'From: sender@example.test\r\nSubject: Found\r\n\r\n')]),
+            ('OK', []),
+        ]
+        result = mail.main({**self.req, 'action': 'search', 'query': 'Hello'})
+        self.assertEqual(client.uid.call_args_list[0].args, ('search', 'CHARSET', 'UTF-8', 'TEXT', '"Hello"'))
+        self.assertEqual(result['search'], 'Hello')
+        self.assertEqual([message['subject'] for message in result['messages']], ['Found'])
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_search_sends_non_ascii_as_a_literal(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.uid.side_effect = [('OK', [b'']), ('OK', [])]
+        result = mail.main({**self.req, 'action': 'search', 'query': 'Привет'})
+        self.assertEqual(client.uid.call_args_list[0].args, ('search', 'CHARSET', 'UTF-8', 'TEXT'))
+        self.assertEqual(client.literal, 'Привет'.encode('utf-8'))
+        self.assertEqual(result['search'], 'Привет')
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_flag_updates_the_server(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
+        client.uid.side_effect = [('OK', [b'ok'])]
+        result = mail.main({**self.req, 'action': 'flag', 'uid': '42', 'flag': 'flagged', 'value': True})
+        client.uid.assert_called_once_with('store', '42', '+FLAGS.SILENT', r'(\Flagged)')
+        self.assertEqual(result, {'flag': 'flagged', 'value': True})
+        client.uid.side_effect = [('OK', [b'ok'])]
+        mail.main({**self.req, 'action': 'flag', 'uid': '42', 'flag': 'seen', 'value': False})
+        client.uid.assert_called_with('store', '42', '-FLAGS.SILENT', r'(\Seen)')
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_move_uses_the_target_token(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.capabilities = ('MOVE', 'UIDPLUS')
+        client.select.return_value = ('OK', [b'1'])
+        client.uid.side_effect = [('OK', [b'1 (UID 42)']), ('OK', [b'ok'])]
+        result = mail.main({**self.req, 'action': 'move', 'uid': '42', 'target': '"Sent Items"'})
+        client.uid.assert_any_call('move', '42', '"Sent Items"')
+        self.assertTrue(result['moved'])
+        with self.assertRaisesRegex(RuntimeError, 'already in that folder'):
+            mail.main({**self.req, 'action': 'move', 'uid': '42', 'target': 'INBOX', 'folder': 'INBOX'})
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_attachment_is_saved_to_disk(self, factory):
+        client = factory.return_value.__enter__.return_value
+        raw = (b'From: sender@example.test\r\nSubject: files\r\nMIME-Version: 1.0\r\n'
+               b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+               b'--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n'
+               b'--b\r\nContent-Type: application/pdf; name="report.pdf"\r\nContent-Disposition: attachment; filename="report.pdf"\r\n'
+               b'Content-Transfer-Encoding: base64\r\n\r\n' + base64.b64encode(b'%PDF-1.4 test') + b'\r\n--b--\r\n')
+        client.uid.side_effect = [('OK', [(b'body', raw)])]
+        with tempfile.TemporaryDirectory() as directory:
+            target = os.path.join(directory, 'report.pdf')
+            result = mail.main({**self.req, 'action': 'attachment', 'uid': '42', 'index': 0, 'path': target})
+            self.assertTrue(result['saved'])
+            self.assertEqual(result['filename'], 'report.pdf')
+            with open(target, 'rb') as handle:
+                self.assertEqual(handle.read(), b'%PDF-1.4 test')
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    @patch.object(mail.smtplib, 'SMTP_SSL')
+    def test_send_sets_reply_headers_and_attachments(self, smtp_factory, imap_factory):
+        imap_client = imap_factory.return_value.__enter__.return_value
+        imap_client.list.return_value = ('OK', [b'(\\Sent) "/" Sent'])
+        imap_client.append.return_value = ('OK', [b'ok'])
+        with tempfile.NamedTemporaryFile('wb', suffix='.txt', delete=False) as handle:
+            handle.write(b'attachment body')
+            path = handle.name
+        self.addCleanup(os.unlink, path)
+        result = mail.main({**self.req, 'smtpPort': 465, 'action': 'send', 'to': 'to@example.test',
+                            'cc': 'cc@example.test', 'bcc': 'bcc@example.test', 'subject': 'Re: Hello',
+                            'body': 'answer', 'inReplyTo': '<id@example.test>', 'references': '<root@example.test> <id@example.test>',
+                            'attachments': [path]})
+        self.assertTrue(result['sent'])
+        raw = imap_client.append.call_args.args[3]
+        self.assertIn(b'Cc: cc@example.test', raw)
+        self.assertIn(b'In-Reply-To: <id@example.test>', raw)
+        self.assertIn(b'References: <root@example.test> <id@example.test>', raw)
+        self.assertIn(b'filename="', raw)
+        self.assertNotIn(b'Bcc:', raw)
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_read_returns_reply_details_and_attachments(self, factory):
+        client = factory.return_value.__enter__.return_value
+        raw = (b'From: "Sender Name" <sender@example.test>\r\nTo: me@example.test\r\nCc: copy@example.test\r\n'
+               b'Subject: Details\r\nDate: Mon, 1 Jan 2026 10:00:00 +0300\r\nMessage-ID: <id@example.test>\r\n'
+               b'References: <root@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n'
+               b'--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n'
+               b'--b\r\nContent-Type: text/plain; name="note.txt"\r\nContent-Disposition: attachment; filename="note.txt"\r\n\r\ntext\r\n--b--\r\n')
+        client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 500)']), ('OK', [(b'body', raw)])]
+        details = mail.main({**self.req, 'action': 'read', 'uid': '42'})
+        self.assertEqual(details['fromAddress'], 'sender@example.test')
+        self.assertEqual(details['to'], ['me@example.test'])
+        self.assertEqual(details['cc'], ['copy@example.test'])
+        self.assertEqual(details['messageId'], '<id@example.test>')
+        self.assertEqual(details['references'], '<root@example.test>')
+        self.assertEqual(details['attachments'][0]['filename'], 'note.txt')
+        self.assertEqual(details['body'], 'body')
 
     def test_rejects_bad_uid_before_network(self):
         with self.assertRaises(ValueError):

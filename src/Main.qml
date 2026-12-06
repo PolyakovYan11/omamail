@@ -59,6 +59,40 @@ ApplicationWindow {
         }
     }
 
+    // Arrow keys navigate the mailbox only when no text-entry dialog is open.
+    property int menuIndex: 0
+    property bool inMessageList: false
+    readonly property bool navigating: !account.opened && !compose.opened && !help.opened
+    function menuEnabled(index) {
+        return index < 2 ? !backend.busy : backend.connected && !backend.busy
+    }
+    function moveMenu(direction) {
+        let next = menuIndex
+        for (let i = 0; i < 4; ++i) {
+            next = (next + direction + 4) % 4
+            if (menuEnabled(next)) { menuIndex = next; return }
+        }
+    }
+    function activateSelection() {
+        if (inMessageList) {
+            if (!backend.busy && messages.currentIndex >= 0 && messages.currentIndex < backend.messages.length)
+                backend.read(backend.messages[messages.currentIndex].uid)
+        } else if (menuEnabled(menuIndex)) {
+            if (menuIndex === 0 && backend.connected && messages.count > 0) {
+                inMessageList = true
+                if (messages.currentIndex < 0) messages.currentIndex = 0
+            } else if (menuIndex === 1) account.open()
+            else if (menuIndex === 2) backend.refresh()
+            else if (menuIndex === 3) compose.open()
+        }
+    }
+    Shortcut { sequence: "Up"; enabled: win.navigating; onActivated: { if (win.inMessageList) messages.decrementCurrentIndex(); else win.moveMenu(-1) } }
+    Shortcut { sequence: "Down"; enabled: win.navigating; onActivated: { if (win.inMessageList) messages.incrementCurrentIndex(); else win.moveMenu(1) } }
+    Shortcut { sequence: "Left"; enabled: win.navigating; onActivated: win.inMessageList = false }
+    Shortcut { sequence: "Right"; enabled: win.navigating && backend.connected && messages.count > 0; onActivated: { win.inMessageList = true; if (messages.currentIndex < 0) messages.currentIndex = 0 } }
+    Shortcut { sequence: "Return"; enabled: win.navigating; onActivated: win.activateSelection() }
+    Shortcut { sequence: "Enter"; enabled: win.navigating; onActivated: win.activateSelection() }
+
     Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+O"; enabled: !backend.busy && !account.opened && !compose.opened; onActivated: account.open() }
@@ -99,12 +133,12 @@ ApplicationWindow {
                         anchors.fill: parent; anchors.margins: 14; spacing: 10
                         Label { text: "// " + qsTr("MAILBOX"); color: theme.accent; font.bold: true; font.pixelSize: 12 }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.lineColor }
-                        Label { text: "> " + qsTr("Inbox"); color: theme.foreground; font.bold: true; font.pixelSize: 13 }
+                        Label { text: (win.menuIndex === 0 && !win.inMessageList ? "> " : "  ") + qsTr("Inbox"); color: win.menuIndex === 0 && !win.inMessageList ? theme.accent : theme.foreground; font.bold: true; font.pixelSize: 13 }
                         Item { Layout.fillHeight: true }
                         Label { text: "// " + qsTr("ACTIONS"); color: theme.accent; font.bold: true; font.pixelSize: 12 }
-                        TerminalButton { Layout.fillWidth: true; text: qsTr("Connect"); enabled: !backend.busy; onClicked: account.open() }
-                        TerminalButton { Layout.fillWidth: true; text: qsTr("Refresh"); enabled: backend.connected && !backend.busy; onClicked: backend.refresh() }
-                        TerminalButton { Layout.fillWidth: true; text: qsTr("Compose"); enabled: backend.connected && !backend.busy; onClicked: compose.open() }
+                        TerminalButton { Layout.fillWidth: true; text: qsTr("Connect"); selected: !win.inMessageList && win.menuIndex === 1; enabled: !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = 1; account.open() } }
+                        TerminalButton { Layout.fillWidth: true; text: qsTr("Refresh"); selected: !win.inMessageList && win.menuIndex === 2; enabled: backend.connected && !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = 2; backend.refresh() } }
+                        TerminalButton { Layout.fillWidth: true; text: qsTr("Compose"); selected: !win.inMessageList && win.menuIndex === 3; enabled: backend.connected && !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = 3; compose.open() } }
                     }
                 }
                 Rectangle {
@@ -139,10 +173,10 @@ ApplicationWindow {
                                     required property var modelData
                                     required property int index
                                     width: ListView.view.width; height: 76
-                                    onClicked: { messages.currentIndex = index; backend.read(modelData.uid) }
+                                    onClicked: { win.inMessageList = true; messages.currentIndex = index; backend.read(modelData.uid) }
                                     background: Rectangle {
                                         color: messageDelegate.ListView.isCurrentItem ? win.panelColor : "transparent"
-                                        border.color: messageDelegate.ListView.isCurrentItem ? theme.accent : win.lineColor
+                                        border.color: messageDelegate.ListView.isCurrentItem && win.inMessageList ? theme.accent : win.lineColor
                                     }
                                     contentItem: ColumnLayout {
                                         spacing: 2
@@ -162,24 +196,29 @@ ApplicationWindow {
             }
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredHeight: 36; color: win.panelColor; border.color: win.lineColor
-                Label { anchors.fill: parent; leftPadding: 14; rightPadding: 14; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: qsTr("Ctrl+O connect  |  Ctrl+R refresh  |  Ctrl+N compose  |  F1 help  |  Ctrl+Q quit"); font.pixelSize: 11; opacity: 0.8 }
+                Label { anchors.fill: parent; leftPadding: 14; rightPadding: 14; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: qsTr("Arrow keys navigate  |  Enter select  |  F1 help  |  Ctrl+Q quit"); font.pixelSize: 11; opacity: 0.8 }
             }
         }
     }
     Dialog {
         id: account; objectName: "account"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
         closePolicy: Popup.CloseOnEscape
-        property bool mailRu: true
-        readonly property string imapServer: mailRu ? "imap.mail.ru" : imap.text
-        readonly property int imapPortNumber: mailRu ? 993 : Number(imapPort.text)
-        readonly property string smtpServer: mailRu ? "smtp.mail.ru" : smtp.text
-        readonly property int smtpPortNumber: mailRu ? 465 : Number(smtpPort.text)
+        property string provider: "mailru"
+        readonly property string imapServer: provider === "mailru" ? "imap.mail.ru" : provider === "gmail" ? "imap.gmail.com" : imap.text
+        readonly property int imapPortNumber: provider !== "manual" ? 993 : Number(imapPort.text)
+        readonly property string smtpServer: provider === "mailru" ? "smtp.mail.ru" : provider === "gmail" ? "smtp.gmail.com" : smtp.text
+        readonly property int smtpPortNumber: provider !== "manual" ? 465 : Number(smtpPort.text)
         onOpened: {
             const saved = backend.accountDetails
             if (saved.username) {
                 username.text = saved.username
-                mailRu = saved.imapHost === "imap.mail.ru" && Number(saved.imapPort) === 993
-                         && saved.smtpHost === "smtp.mail.ru" && Number(saved.smtpPort) === 465
+                if (saved.imapHost === "imap.mail.ru" && Number(saved.imapPort) === 993
+                        && saved.smtpHost === "smtp.mail.ru" && Number(saved.smtpPort) === 465)
+                    provider = "mailru"
+                else if (saved.imapHost === "imap.gmail.com" && Number(saved.imapPort) === 993
+                        && saved.smtpHost === "smtp.gmail.com" && Number(saved.smtpPort) === 465)
+                    provider = "gmail"
+                else provider = "manual"
                 imap.text = saved.imapHost
                 imapPort.text = String(saved.imapPort)
                 smtp.text = saved.smtpHost
@@ -195,24 +234,31 @@ ApplicationWindow {
             Label { text: ">_ " + qsTr("Connect account"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.lineColor }
             RowLayout {
-                TerminalButton { objectName: "mailRuPreset"; text: "Mail.ru"; selected: account.mailRu; onClicked: account.mailRu = true }
-                TerminalButton { objectName: "manualPreset"; text: qsTr("Other provider"); selected: !account.mailRu; onClicked: account.mailRu = false }
+                TerminalButton { objectName: "mailRuPreset"; text: "Mail.ru"; selected: account.provider === "mailru"; onClicked: account.provider = "mailru" }
+                TerminalButton { objectName: "gmailPreset"; text: "Gmail"; selected: account.provider === "gmail"; onClicked: account.provider = "gmail" }
+                TerminalButton { objectName: "manualPreset"; text: qsTr("Other provider"); selected: account.provider === "manual"; onClicked: account.provider = "manual" }
                 Item { Layout.fillWidth: true }
             }
             TerminalField { id: username; Layout.fillWidth: true; placeholderText: qsTr("Email or username") }
-            TerminalField { id: password; Layout.fillWidth: true; placeholderText: account.mailRu ? qsTr("App password") : qsTr("Password or app password"); echoMode: TextInput.Password }
+            TerminalField { id: password; Layout.fillWidth: true; placeholderText: account.provider !== "manual" ? qsTr("App password") : qsTr("Password or app password"); echoMode: TextInput.Password }
             TerminalButton {
-                objectName: "mailRuPasswordLink"; Layout.fillWidth: true; visible: account.mailRu
+                objectName: "mailRuPasswordLink"; Layout.fillWidth: true; visible: account.provider === "mailru"
                 text: qsTr("Create a Mail.ru app password")
                 onClicked: Qt.openUrlExternally("https://account.mail.ru/user/2-step-auth/passwords/")
             }
+            TerminalButton {
+                objectName: "gmailPasswordLink"; Layout.fillWidth: true; visible: account.provider === "gmail"
+                text: qsTr("Create a Google app password")
+                onClicked: Qt.openUrlExternally("https://myaccount.google.com/apppasswords")
+            }
+            Label { Layout.fillWidth: true; visible: account.provider === "gmail"; wrapMode: Text.Wrap; opacity: 0.7; font.pixelSize: 12; text: qsTr("Google requires 2-Step Verification for app passwords.") }
             RowLayout {
-                visible: !account.mailRu
+                visible: account.provider === "manual"
                 TerminalField { id: imap; Layout.fillWidth: true; placeholderText: qsTr("IMAP server") }
                 TerminalField { id: imapPort; Layout.preferredWidth: 90; text: "993"; placeholderText: qsTr("Port"); validator: IntValidator { bottom: 1; top: 65535 } }
             }
             RowLayout {
-                visible: !account.mailRu
+                visible: account.provider === "manual"
                 TerminalField { id: smtp; Layout.fillWidth: true; placeholderText: qsTr("SMTP server") }
                 TerminalField { id: smtpPort; Layout.preferredWidth: 90; text: "587"; placeholderText: qsTr("Port"); validator: IntValidator { bottom: 1; top: 65535 } }
             }
@@ -220,7 +266,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 TerminalButton { text: qsTr("Cancel"); onClicked: account.reject() }
-                TerminalButton { text: qsTr("Connect"); enabled: username.text.trim() !== "" && password.text !== "" && (account.mailRu || (imap.text.trim() !== "" && smtp.text.trim() !== "" && imapPort.acceptableInput && smtpPort.acceptableInput)); onClicked: account.accept() }
+                TerminalButton { text: qsTr("Connect"); enabled: username.text.trim() !== "" && password.text !== "" && (account.provider !== "manual" || (imap.text.trim() !== "" && smtp.text.trim() !== "" && imapPort.acceptableInput && smtpPort.acceptableInput)); onClicked: account.accept() }
             }
         }
     }
@@ -253,6 +299,7 @@ ApplicationWindow {
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
         ColumnLayout {
             Label { text: ">_ " + qsTr("Keyboard shortcuts"); color: theme.accent; font.bold: true }
+            Label { text: qsTr("Arrow keys — navigate; Enter — select") }
             Label { text: qsTr("Ctrl+O — connect account") }
             Label { text: qsTr("Ctrl+R — refresh inbox") }
             Label { text: qsTr("Ctrl+N — compose") }

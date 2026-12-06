@@ -406,6 +406,45 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void arrowsNavigateInbox() {
+        QTemporaryDir dir;
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\nexit 0\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ok\":true,\"body\":\"Message body\",\"messages\":[{\"uid\":\"1\",\"from\":\"one\",\"subject\":\"First\",\"date\":\"today\"},{\"uid\":\"2\",\"from\":\"two\",\"subject\":\"Second\",\"date\":\"today\"}]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(nullptr, keyring, mail);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        auto *messages = item(window->contentItem(), "messages");
+        QVERIFY(messages);
+        QTest::keyClick(window, Qt::Key_Right);
+        QVERIFY(window->property("inMessageList").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(messages->property("currentIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.body(), QString("Message body"));
+        QTest::keyClick(window, Qt::Key_Left);
+        QVERIFY(!window->property("inMessageList").toBool());
+        QCoreApplication::removeTranslator(&translator);
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;
@@ -433,20 +472,30 @@ private slots:
 
         auto *account = window->findChild<QObject *>("account");
         QVERIFY(account);
-        QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
+        QCOMPARE(window->property("menuIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(window->property("menuIndex").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(account->property("opened").toBool());
-        QVERIFY(account->property("mailRu").toBool());
+        QCOMPARE(account->property("provider").toString(), QString("mailru"));
         QCOMPARE(account->property("imapServer").toString(), QString("imap.mail.ru"));
         QCOMPARE(account->property("imapPortNumber").toInt(), 993);
         QCOMPARE(account->property("smtpServer").toString(), QString("smtp.mail.ru"));
         QCOMPARE(account->property("smtpPortNumber").toInt(), 465);
         auto *manual = account->findChild<QObject *>("manualPreset");
         auto *mailRu = account->findChild<QObject *>("mailRuPreset");
-        QVERIFY(manual && mailRu);
+        auto *gmail = account->findChild<QObject *>("gmailPreset");
+        QVERIFY(manual && mailRu && gmail);
+        QVERIFY(QMetaObject::invokeMethod(gmail, "clicked"));
+        QCOMPARE(account->property("provider").toString(), QString("gmail"));
+        QCOMPARE(account->property("imapServer").toString(), QString("imap.gmail.com"));
+        QCOMPARE(account->property("imapPortNumber").toInt(), 993);
+        QCOMPARE(account->property("smtpServer").toString(), QString("smtp.gmail.com"));
+        QCOMPARE(account->property("smtpPortNumber").toInt(), 465);
         QVERIFY(QMetaObject::invokeMethod(manual, "clicked"));
-        QVERIFY(!account->property("mailRu").toBool());
+        QCOMPARE(account->property("provider").toString(), QString("manual"));
         QVERIFY(QMetaObject::invokeMethod(mailRu, "clicked"));
-        QVERIFY(account->property("mailRu").toBool());
+        QCOMPARE(account->property("provider").toString(), QString("mailru"));
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!account->property("visible").toBool());
 

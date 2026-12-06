@@ -4,7 +4,7 @@ A keyboard-oriented mail client and Omarchy shell launcher using the current Oma
 
 ## Current capabilities
 
-Choose the Mail.ru preset to use imap.mail.ru:993 and smtp.mail.ru:465, with a link to create an app password, or connect another provider with an IMAP-over-TLS server (usually port 993) and an SMTP server using implicit TLS (port 465) or STARTTLS (other ports, usually 587). Read up to 50 recent inbox messages as plain text and send a plain-text message. After a successful connection the account and password are stored in the system Secret Service keyring and restored on the next launch. If the keyring is unavailable, the application reports the error and the account remains available only for the current session. Providers may require an app password. OAuth, HTML, attachments, other folders, background synchronization and unread counts are not implemented. Sending does not save a copy to Sent. Opening messages uses IMAP PEEK and does not mark them read.
+Choose the Mail.ru or Gmail preset for automatic server configuration and a link to create an app password, or connect another provider with an IMAP-over-TLS server (usually port 993) and an SMTP server using implicit TLS (port 465) or STARTTLS (other ports, usually 587). Read up to 50 recent inbox messages as plain text and send a plain-text message. After a successful connection the account and password are stored in the system Secret Service keyring and restored on the next launch. If the keyring is unavailable, the application reports the error and the account remains available only for the current session. Gmail requires a Google app password and 2-Step Verification; some accounts cannot create app passwords. Providers may require an app password. OAuth, HTML, attachments, other folders, background synchronization and unread counts are not implemented. Sending does not save a copy to Sent. Opening messages uses IMAP PEEK and does not mark them read.
 
 The widget is a launcher, not a live inbox preview. It does not connect to a mail server independently.
 
@@ -15,6 +15,7 @@ Requires Qt 6, CMake, a C++ compiler, Python 3 and `secret-tool` (libsecret). Ru
 | Shortcut | Action |
 | --- | --- |
 | Super+Ctrl+M | Toggle the Omarchy widget |
+| Arrow keys, Enter | Navigate the menu and message list |
 | Ctrl+O | Connect an account |
 | Ctrl+R | Refresh the inbox |
 | Ctrl+N | Compose a message |

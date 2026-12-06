@@ -28,7 +28,6 @@
   "ACTIONS": "КОМАНДЫ",
   "Cancel": "Отмена",
   "Connect": "Подключить",
-  "Ctrl+O connect  |  Ctrl+R refresh  |  Ctrl+N compose  |  F1 help  |  Ctrl+Q quit": "Ctrl+O подключить  |  Ctrl+R обновить  |  Ctrl+N написать  |  F1 помощь  |  Ctrl+Q выход",
   "Ctrl+O — connect account": "Ctrl+O — подключить аккаунт",
   "Ctrl+R — refresh inbox": "Ctrl+R — обновить входящие",
   "Ctrl+N — compose": "Ctrl+N — написать письмо",
@@ -39,5 +38,9 @@
   "Saved account is invalid. Connect the account again.": "Сохранённые данные аккаунта повреждены. Подключите аккаунт снова.",
   "Other provider": "Другая почта",
   "Create a Mail.ru app password": "Создать пароль приложения Mail.ru",
-  "App password": "Пароль приложения"
+  "App password": "Пароль приложения",
+  "Create a Google app password": "Создать пароль приложения Google",
+  "Google requires 2-Step Verification for app passwords.": "Для пароля приложения Google нужна двухэтапная аутентификация.",
+  "Arrow keys navigate  |  Enter select  |  F1 help  |  Ctrl+Q quit": "Стрелки выбор  |  Enter открыть  |  F1 помощь  |  Ctrl+Q выход",
+  "Arrow keys — navigate; Enter — select": "Стрелки — перемещение; Enter — выбор"
 }

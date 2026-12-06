@@ -15,7 +15,8 @@ Requires Qt 6, CMake, a C++ compiler, Python 3 and `secret-tool` (libsecret). Ru
 | Shortcut | Action |
 | --- | --- |
 | Super+Ctrl+M | Open or focus OmaMail |
-| Arrow keys, Enter | Navigate the menu and message list |
+| Arrow keys, Enter | Navigate menus; Enter or Right opens a message, Up/Down scroll it, Left returns |
+| Tab or Ctrl+Up/Down | Move between fields and buttons while composing |
 | Ctrl+O | Connect an account |
 | Ctrl+R | Refresh the inbox |
 | Ctrl+N | Compose a message |

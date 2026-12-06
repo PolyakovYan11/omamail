@@ -26,6 +26,8 @@ ApplicationWindow {
         padding: 8
         font.family: "monospace"
         font.pixelSize: 13
+        Keys.onReturnPressed: function(event) { if (control.enabled) { control.clicked(); event.accepted = true } }
+        Keys.onEnterPressed: function(event) { if (control.enabled) { control.clicked(); event.accepted = true } }
         background: Rectangle {
             color: control.selected || control.down || control.hovered || control.activeFocus ? win.panelColor : "transparent"
             border.color: control.selected || control.activeFocus || control.hovered ? theme.accent : win.lineColor
@@ -69,6 +71,7 @@ ApplicationWindow {
         for (let i = 0; i < updated.length; ++i) {
             if (updated[i].uid === previousUid) { nextIndex = i; break }
         }
+        if (nextIndex < 0 && previousUid !== "") win.inReader = false
         if (nextIndex < 0 && updated.length > 0) nextIndex = Math.max(0, Math.min(previousIndex, updated.length - 1))
         visibleMessages = updated
         messages.currentIndex = nextIndex
@@ -76,6 +79,8 @@ ApplicationWindow {
     }
     property int menuIndex: 0
     property bool inMessageList: false
+    property bool inReader: false
+    readonly property real readerScrollPosition: readerBar.position
     readonly property bool navigating: !account.opened && !compose.opened && !help.opened && !deleteDialog.opened && !markAllDialog.opened
     function menuEnabled(index) {
         const count = backend.accounts.length
@@ -94,13 +99,20 @@ ApplicationWindow {
             }
         }
     }
+    function openSelectedMessage() {
+        const index = messages.currentIndex
+        if (backend.busy || !backend.connected || index < 0 || index >= visibleMessages.length) return
+        readerBar.position = 0
+        inReader = true
+        backend.read(visibleMessages[index].uid)
+    }
     function activateSelection() {
+        if (inReader) return
         if (inMessageList) {
-            if (!backend.busy && messages.currentIndex >= 0 && messages.currentIndex < backend.messages.length)
-                backend.read(backend.messages[messages.currentIndex].uid)
+            openSelectedMessage()
         } else if (menuEnabled(menuIndex)) {
             const count = backend.accounts.length
-            if (menuIndex < count) backend.selectAccount(menuIndex)
+            if (menuIndex < count) { inReader = false; backend.selectAccount(menuIndex) }
             else if (menuIndex === count && backend.connected && messages.count > 0) {
                 inMessageList = true
                 if (messages.currentIndex < 0) messages.currentIndex = 0
@@ -109,10 +121,16 @@ ApplicationWindow {
             else if (menuIndex === count + 3) compose.open()
         }
     }
-    Shortcut { sequence: "Up"; enabled: win.navigating; onActivated: { if (win.inMessageList) messages.decrementCurrentIndex(); else win.moveMenu(-1) } }
-    Shortcut { sequence: "Down"; enabled: win.navigating; onActivated: { if (win.inMessageList) messages.incrementCurrentIndex(); else win.moveMenu(1) } }
-    Shortcut { sequence: "Left"; enabled: win.navigating; onActivated: win.inMessageList = false }
-    Shortcut { sequence: "Right"; enabled: win.navigating && backend.connected && messages.count > 0; onActivated: { win.inMessageList = true; if (messages.currentIndex < 0) messages.currentIndex = 0 } }
+    Shortcut { sequence: "Up"; enabled: win.navigating; onActivated: { if (win.inReader) readerBar.decrease(); else if (win.inMessageList) messages.decrementCurrentIndex(); else win.moveMenu(-1) } }
+    Shortcut { sequence: "Down"; enabled: win.navigating; onActivated: { if (win.inReader) readerBar.increase(); else if (win.inMessageList) messages.incrementCurrentIndex(); else win.moveMenu(1) } }
+    Shortcut { sequence: "Left"; enabled: win.navigating; onActivated: { if (win.inReader) { win.inReader = false; messages.forceActiveFocus() } else win.inMessageList = false } }
+    Shortcut {
+        sequence: "Right"; enabled: win.navigating && backend.connected && !backend.busy && messages.count > 0 && !win.inReader
+        onActivated: {
+            if (!win.inMessageList) { win.inMessageList = true; if (messages.currentIndex < 0) messages.currentIndex = 0 }
+            else win.openSelectedMessage()
+        }
+    }
     Shortcut { sequence: "Return"; enabled: win.navigating; onActivated: win.activateSelection() }
     Shortcut { sequence: "Enter"; enabled: win.navigating; onActivated: win.activateSelection() }
 
@@ -135,9 +153,9 @@ ApplicationWindow {
 
     Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
-    Shortcut { sequence: "Ctrl+O"; enabled: !backend.busy && !account.opened && !compose.opened; onActivated: account.open() }
-    Shortcut { sequence: "Ctrl+R"; enabled: backend.hasAccount && !backend.busy && !account.opened && !compose.opened; onActivated: backend.reconnect() }
-    Shortcut { sequence: "Ctrl+N"; enabled: backend.connected && !backend.busy && !account.opened && !compose.opened; onActivated: compose.open() }
+    Shortcut { sequence: "Ctrl+O"; enabled: !backend.busy && win.navigating; onActivated: account.open() }
+    Shortcut { sequence: "Ctrl+R"; enabled: backend.hasAccount && !backend.busy && win.navigating; onActivated: backend.reconnect() }
+    Shortcut { sequence: "Ctrl+N"; enabled: backend.connected && !backend.busy && win.navigating; onActivated: compose.open() }
 
     Item {
         anchors.fill: parent
@@ -188,7 +206,7 @@ ApplicationWindow {
                                 objectName: "accountEntry"
                                 width: ListView.view.width; height: Math.max(36, accountLabel.implicitHeight + 12)
                                 enabled: !backend.busy
-                                onClicked: { win.inMessageList = false; win.menuIndex = index; backend.selectAccount(index) }
+                                onClicked: { win.inReader = false; win.inMessageList = false; win.menuIndex = index; backend.selectAccount(index) }
                                 background: Rectangle {
                                     color: !win.inMessageList && win.menuIndex === accountEntry.index ? win.panelColor : "transparent"
                                     border.color: !win.inMessageList && win.menuIndex === accountEntry.index ? theme.accent : win.lineColor
@@ -252,10 +270,10 @@ ApplicationWindow {
                                     required property var modelData
                                     required property int index
                                     width: ListView.view.width; height: 76
-                                    onClicked: { win.inMessageList = true; messages.currentIndex = index; backend.read(modelData.uid) }
+                                    onClicked: { if (!backend.busy) { win.inMessageList = true; messages.currentIndex = index; win.openSelectedMessage() } }
                                     background: Rectangle {
                                         color: messageDelegate.ListView.isCurrentItem ? win.panelColor : "transparent"
-                                        border.color: messageDelegate.ListView.isCurrentItem && win.inMessageList ? theme.accent : win.lineColor
+                                        border.color: messageDelegate.ListView.isCurrentItem && win.inMessageList && !win.inReader ? theme.accent : win.lineColor
                                     }
                                     contentItem: ColumnLayout {
                                         spacing: 2
@@ -270,8 +288,20 @@ ApplicationWindow {
                                 }
                             }
                             ScrollView {
+                                id: reader; objectName: "reader"
                                 SplitView.fillWidth: true; clip: true
-                                TextArea { text: backend.body; readOnly: true; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText; selectByMouse: true; font.family: "monospace"; placeholderText: qsTr("Select a message") }
+                                background: Rectangle { color: "transparent"; border.color: win.inReader ? theme.accent : win.lineColor; radius: Math.min(4, theme.radius) }
+                                ScrollBar.vertical: ScrollBar {
+                                    id: readerBar
+                                    stepSize: Math.min(1, 50 / Math.max(50, reader.contentHeight))
+                                }
+                                TextArea {
+                                    objectName: "readerText"
+                                    text: backend.body; readOnly: true; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
+                                    selectByMouse: true; font.family: "monospace"; placeholderText: text === "" ? qsTr("Select a message") : ""
+                                    onActiveFocusChanged: if (activeFocus && backend.connected && messages.currentIndex >= 0) { win.inMessageList = true; win.inReader = true }
+                                    background: Item {}
+                                }
                             }
                         }
                     }
@@ -279,7 +309,7 @@ ApplicationWindow {
             }
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredHeight: 36; color: win.panelColor; border.color: win.lineColor
-                Label { anchors.fill: parent; leftPadding: 14; rightPadding: 14; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: qsTr("Arrow keys navigate  |  Enter select  |  F1 help  |  Ctrl+Q quit"); font.pixelSize: 11; opacity: 0.8 }
+                Label { anchors.fill: parent; leftPadding: 14; rightPadding: 14; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: win.inReader ? qsTr("Up/Down scroll  |  Left back to messages  |  F1 help") : qsTr("Arrow keys navigate  |  Enter select  |  F1 help  |  Ctrl+Q quit"); font.pixelSize: 11; opacity: 0.8 }
             }
         }
     }
@@ -287,6 +317,22 @@ ApplicationWindow {
         id: account; objectName: "account"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
         closePolicy: Popup.CloseOnEscape
         property string provider: "mailru"
+        function moveFocus(direction) {
+            const all = [mailRuOption, gmailOption, manualOption, username, password, mailPasswordLink, googlePasswordLink, imap, imapPort, smtp, smtpPort, accountCancel, accountConnect]
+            const stops = all.filter(function(control) { return control.visible && control.enabled })
+            if (!stops.length) return
+            let index = stops.findIndex(function(control) { return control.activeFocus })
+            index = index < 0 ? 0 : (index + direction + stops.length) % stops.length
+            stops[index].forceActiveFocus()
+        }
+        function horizontalFocus(direction) {
+            let group = [mailRuOption, gmailOption, manualOption]
+            if (accountCancel.activeFocus || accountConnect.activeFocus) group = [accountCancel, accountConnect]
+            group = group.filter(function(control) { return control.visible && control.enabled })
+            const index = group.findIndex(function(control) { return control.activeFocus })
+            if (index >= 0) group[(index + direction + group.length) % group.length].forceActiveFocus()
+        }
+        readonly property bool horizontalNavigation: mailRuOption.activeFocus || gmailOption.activeFocus || manualOption.activeFocus || accountCancel.activeFocus || accountConnect.activeFocus
         readonly property string imapServer: provider === "mailru" ? "imap.mail.ru" : provider === "gmail" ? "imap.gmail.com" : imap.text
         readonly property int imapPortNumber: provider !== "manual" ? 993 : Number(imapPort.text)
         readonly property string smtpServer: provider === "mailru" ? "smtp.mail.ru" : provider === "gmail" ? "smtp.gmail.com" : smtp.text
@@ -296,6 +342,10 @@ ApplicationWindow {
             password.text = ""
             username.forceActiveFocus()
         }
+        Shortcut { sequence: "Up"; enabled: account.opened; onActivated: account.moveFocus(-1) }
+        Shortcut { sequence: "Down"; enabled: account.opened; onActivated: account.moveFocus(1) }
+        Shortcut { sequence: "Left"; enabled: account.opened && account.horizontalNavigation; onActivated: account.horizontalFocus(-1) }
+        Shortcut { sequence: "Right"; enabled: account.opened && account.horizontalNavigation; onActivated: account.horizontalFocus(1) }
         onAccepted: backend.connectAccount(username.text, password.text, imapServer, imapPortNumber, smtpServer, smtpPortNumber)
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
         ColumnLayout {
@@ -303,20 +353,20 @@ ApplicationWindow {
             Label { text: ">_ " + qsTr("Connect account"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.lineColor }
             RowLayout {
-                TerminalButton { objectName: "mailRuPreset"; text: "Mail.ru"; selected: account.provider === "mailru"; onClicked: account.provider = "mailru" }
-                TerminalButton { objectName: "gmailPreset"; text: "Gmail"; selected: account.provider === "gmail"; onClicked: account.provider = "gmail" }
-                TerminalButton { objectName: "manualPreset"; text: qsTr("Other provider"); selected: account.provider === "manual"; onClicked: account.provider = "manual" }
+                TerminalButton { id: mailRuOption; objectName: "mailRuPreset"; text: "Mail.ru"; selected: account.provider === "mailru"; onClicked: account.provider = "mailru" }
+                TerminalButton { id: gmailOption; objectName: "gmailPreset"; text: "Gmail"; selected: account.provider === "gmail"; onClicked: account.provider = "gmail" }
+                TerminalButton { id: manualOption; objectName: "manualPreset"; text: qsTr("Other provider"); selected: account.provider === "manual"; onClicked: account.provider = "manual" }
                 Item { Layout.fillWidth: true }
             }
-            TerminalField { id: username; Layout.fillWidth: true; placeholderText: qsTr("Email or username") }
+            TerminalField { id: username; objectName: "username"; Layout.fillWidth: true; placeholderText: qsTr("Email or username") }
             TerminalField { id: password; Layout.fillWidth: true; placeholderText: account.provider !== "manual" ? qsTr("App password") : qsTr("Password or app password"); echoMode: TextInput.Password }
             TerminalButton {
-                objectName: "mailRuPasswordLink"; Layout.fillWidth: true; visible: account.provider === "mailru"
+                id: mailPasswordLink; objectName: "mailRuPasswordLink"; Layout.fillWidth: true; visible: account.provider === "mailru"
                 text: qsTr("Create a Mail.ru app password")
                 onClicked: Qt.openUrlExternally("https://account.mail.ru/user/2-step-auth/passwords/")
             }
             TerminalButton {
-                objectName: "gmailPasswordLink"; Layout.fillWidth: true; visible: account.provider === "gmail"
+                id: googlePasswordLink; objectName: "gmailPasswordLink"; Layout.fillWidth: true; visible: account.provider === "gmail"
                 text: qsTr("Create a Google app password")
                 onClicked: Qt.openUrlExternally("https://myaccount.google.com/apppasswords")
             }
@@ -334,8 +384,8 @@ ApplicationWindow {
             Label { Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7; font.pixelSize: 12; text: qsTr("After a successful login, the account is saved in the system keyring.") }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                TerminalButton { text: qsTr("Cancel"); onClicked: account.reject() }
-                TerminalButton { text: qsTr("Connect"); enabled: username.text.trim() !== "" && password.text !== "" && (account.provider !== "manual" || (imap.text.trim() !== "" && smtp.text.trim() !== "" && imapPort.acceptableInput && smtpPort.acceptableInput)); onClicked: account.accept() }
+                TerminalButton { id: accountCancel; objectName: "accountCancel"; text: qsTr("Cancel"); onClicked: account.reject() }
+                TerminalButton { id: accountConnect; objectName: "accountConnect"; text: qsTr("Connect"); enabled: username.text.trim() !== "" && password.text !== "" && (account.provider !== "manual" || (imap.text.trim() !== "" && smtp.text.trim() !== "" && imapPort.acceptableInput && smtpPort.acceptableInput)); onClicked: account.accept() }
             }
         }
     }
@@ -345,6 +395,10 @@ ApplicationWindow {
         property string messageUid: ""
         property string messageSubject: ""
         onOpened: deleteCancel.forceActiveFocus()
+        Shortcut { sequence: "Left"; enabled: deleteDialog.opened; onActivated: deleteCancel.forceActiveFocus() }
+        Shortcut { sequence: "Up"; enabled: deleteDialog.opened; onActivated: deleteCancel.forceActiveFocus() }
+        Shortcut { sequence: "Right"; enabled: deleteDialog.opened && deleteConfirm.enabled; onActivated: deleteConfirm.forceActiveFocus() }
+        Shortcut { sequence: "Down"; enabled: deleteDialog.opened && deleteConfirm.enabled; onActivated: deleteConfirm.forceActiveFocus() }
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
         ColumnLayout {
             implicitWidth: Math.min(440, win.width - 100); spacing: 12
@@ -354,7 +408,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 TerminalButton { id: deleteCancel; text: qsTr("Cancel"); onClicked: deleteDialog.close() }
-                TerminalButton { objectName: "confirmDelete"; text: qsTr("Move to trash"); enabled: backend.connected && !backend.busy; onClicked: { deleteDialog.close(); backend.deleteMessage(deleteDialog.messageUid) } }
+                TerminalButton { id: deleteConfirm; objectName: "confirmDelete"; text: qsTr("Move to trash"); enabled: backend.connected && !backend.busy; onClicked: { deleteDialog.close(); backend.deleteMessage(deleteDialog.messageUid) } }
             }
         }
     }
@@ -362,6 +416,10 @@ ApplicationWindow {
         id: markAllDialog; objectName: "markAllDialog"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
         closePolicy: Popup.CloseOnEscape
         onOpened: markAllCancel.forceActiveFocus()
+        Shortcut { sequence: "Left"; enabled: markAllDialog.opened; onActivated: markAllCancel.forceActiveFocus() }
+        Shortcut { sequence: "Up"; enabled: markAllDialog.opened; onActivated: markAllCancel.forceActiveFocus() }
+        Shortcut { sequence: "Right"; enabled: markAllDialog.opened && markAllConfirm.enabled; onActivated: markAllConfirm.forceActiveFocus() }
+        Shortcut { sequence: "Down"; enabled: markAllDialog.opened && markAllConfirm.enabled; onActivated: markAllConfirm.forceActiveFocus() }
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
         ColumnLayout {
             implicitWidth: Math.min(440, win.width - 100); spacing: 12
@@ -371,7 +429,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 TerminalButton { id: markAllCancel; text: qsTr("Cancel"); onClicked: markAllDialog.close() }
-                TerminalButton { objectName: "confirmMarkAll"; text: qsTr("Mark all read"); enabled: backend.connected && !backend.busy; onClicked: { markAllDialog.close(); backend.markAllRead() } }
+                TerminalButton { id: markAllConfirm; objectName: "confirmMarkAll"; text: qsTr("Mark all read"); enabled: backend.connected && !backend.busy; onClicked: { markAllDialog.close(); backend.markAllRead() } }
             }
         }
     }
@@ -379,22 +437,42 @@ ApplicationWindow {
         id: compose; objectName: "compose"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
         closePolicy: Popup.NoAutoClose
         onOpened: recipient.forceActiveFocus()
+        function moveFocus(direction) {
+            const stops = [recipient, subject, draft, composeCancel, composeSend].filter(function(control) { return control.visible && control.enabled })
+            if (!stops.length) return
+            let index = stops.findIndex(function(control) { return control.activeFocus })
+            index = index < 0 ? 0 : (index + direction + stops.length) % stops.length
+            stops[index].forceActiveFocus()
+        }
+        readonly property bool horizontalNavigation: composeCancel.activeFocus || composeSend.activeFocus
+        function horizontalFocus(direction) {
+            const stops = [composeCancel, composeSend].filter(function(control) { return control.enabled })
+            const index = stops.findIndex(function(control) { return control.activeFocus })
+            if (index >= 0) stops[(index + direction + stops.length) % stops.length].forceActiveFocus()
+        }
+        Shortcut { sequence: "Up"; enabled: compose.opened && !draft.activeFocus; onActivated: compose.moveFocus(-1) }
+        Shortcut { sequence: "Down"; enabled: compose.opened && !draft.activeFocus; onActivated: compose.moveFocus(1) }
+        Shortcut { sequence: "Ctrl+Up"; enabled: compose.opened; onActivated: compose.moveFocus(-1) }
+        Shortcut { sequence: "Ctrl+Down"; enabled: compose.opened; onActivated: compose.moveFocus(1) }
+        Shortcut { sequence: "Left"; enabled: compose.opened && compose.horizontalNavigation; onActivated: compose.horizontalFocus(-1) }
+        Shortcut { sequence: "Right"; enabled: compose.opened && compose.horizontalNavigation; onActivated: compose.horizontalFocus(1) }
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
         ColumnLayout {
             implicitWidth: Math.min(540, win.width - 100); spacing: 10
             Label { text: ">_ " + qsTr("Compose"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.lineColor }
             Label { Layout.fillWidth: true; visible: backend.error !== ""; text: backend.error; color: theme.colors.red || theme.accent; wrapMode: Text.Wrap; textFormat: Text.PlainText }
-            TerminalField { id: recipient; Layout.fillWidth: true; placeholderText: qsTr("To") }
-            TerminalField { id: subject; Layout.fillWidth: true; placeholderText: qsTr("Subject") }
+            TerminalField { id: recipient; objectName: "recipient"; Layout.fillWidth: true; placeholderText: qsTr("To") }
+            TerminalField { id: subject; objectName: "subject"; Layout.fillWidth: true; placeholderText: qsTr("Subject") }
             ScrollView {
                 Layout.fillWidth: true; Layout.preferredHeight: 200
-                TextArea { id: draft; placeholderText: qsTr("Message"); wrapMode: TextEdit.Wrap; font.family: "monospace"; selectByMouse: true; background: Rectangle { color: theme.background; border.color: draft.activeFocus ? theme.accent : win.lineColor } }
+                TextArea { id: draft; objectName: "draft"; placeholderText: qsTr("Message"); wrapMode: TextEdit.Wrap; font.family: "monospace"; selectByMouse: true; background: Rectangle { color: theme.background; border.color: draft.activeFocus ? theme.accent : win.lineColor } }
             }
+            Label { Layout.fillWidth: true; text: qsTr("Tab or Ctrl+Up/Down moves between fields"); opacity: 0.7; font.pixelSize: 12; wrapMode: Text.Wrap }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                TerminalButton { text: qsTr("Cancel"); onClicked: compose.close() }
-                TerminalButton { text: qsTr("Send"); enabled: !backend.busy && recipient.text.trim() !== ""; onClicked: backend.send(recipient.text, subject.text, draft.text) }
+                TerminalButton { id: composeCancel; objectName: "composeCancel"; text: qsTr("Cancel"); onClicked: compose.close() }
+                TerminalButton { id: composeSend; objectName: "composeSend"; text: qsTr("Send"); enabled: !backend.busy && recipient.text.trim() !== ""; onClicked: backend.send(recipient.text, subject.text, draft.text) }
             }
         }
     }
@@ -405,6 +483,7 @@ ApplicationWindow {
         onTriggered: if (!backend.busy) backend.refresh()
     }
     Connections { target: backend; function onAccountsChanged() { if (backend.activeAccount >= 0) win.menuIndex = backend.activeAccount; else win.menuIndex = Math.min(win.menuIndex, backend.accounts.length + 3) } }
+    Connections { target: backend; function onChanged() { if (!backend.connected) { win.inReader = false; win.inMessageList = false } } }
     Connections { target: backend; function onMessagesChanged() { win.syncMessages() } }
     Connections { target: backend; function onSent() { compose.close(); recipient.clear(); subject.clear(); draft.clear() } }
     Popup {
@@ -412,7 +491,9 @@ ApplicationWindow {
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
         ColumnLayout {
             Label { text: ">_ " + qsTr("Keyboard shortcuts"); color: theme.accent; font.bold: true }
-            Label { text: qsTr("Arrow keys — navigate; Enter — select") }
+            Label { text: qsTr("Arrow keys — navigate; Enter or Right — open") }
+            Label { text: qsTr("In a message: Up/Down — scroll; Left — back") }
+            Label { text: qsTr("In dialogs: Up/Down — move; Left/Right — buttons") }
             Label { text: qsTr("Ctrl+O — connect account") }
             Label { text: qsTr("Ctrl+R — refresh inbox") }
             Label { text: qsTr("Ctrl+N — compose") }

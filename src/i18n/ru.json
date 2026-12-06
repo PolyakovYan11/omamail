@@ -36,5 +36,8 @@
   "After a successful login, the account is saved in the system keyring.": "После успешного входа аккаунт сохраняется в системной связке ключей.",
   "Could not save the account in the system keyring. It will not be remembered.": "Не удалось сохранить аккаунт в системной связке ключей. После закрытия приложения он не сохранится.",
   "Could not access the system keyring. Connect the account again.": "Нет доступа к системной связке ключей. Подключите аккаунт снова.",
-  "Saved account is invalid. Connect the account again.": "Сохранённые данные аккаунта повреждены. Подключите аккаунт снова."
+  "Saved account is invalid. Connect the account again.": "Сохранённые данные аккаунта повреждены. Подключите аккаунт снова.",
+  "Other provider": "Другая почта",
+  "Create a Mail.ru app password": "Создать пароль приложения Mail.ru",
+  "App password": "Пароль приложения"
 }

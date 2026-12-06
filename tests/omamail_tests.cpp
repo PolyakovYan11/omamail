@@ -435,6 +435,18 @@ private slots:
         QVERIFY(account);
         QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
         QTRY_VERIFY(account->property("opened").toBool());
+        QVERIFY(account->property("mailRu").toBool());
+        QCOMPARE(account->property("imapServer").toString(), QString("imap.mail.ru"));
+        QCOMPARE(account->property("imapPortNumber").toInt(), 993);
+        QCOMPARE(account->property("smtpServer").toString(), QString("smtp.mail.ru"));
+        QCOMPARE(account->property("smtpPortNumber").toInt(), 465);
+        auto *manual = account->findChild<QObject *>("manualPreset");
+        auto *mailRu = account->findChild<QObject *>("mailRuPreset");
+        QVERIFY(manual && mailRu);
+        QVERIFY(QMetaObject::invokeMethod(manual, "clicked"));
+        QVERIFY(!account->property("mailRu").toBool());
+        QVERIFY(QMetaObject::invokeMethod(mailRu, "clicked"));
+        QVERIFY(account->property("mailRu").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!account->property("visible").toBool());
 

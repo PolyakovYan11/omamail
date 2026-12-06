@@ -21,13 +21,14 @@ ApplicationWindow {
 
     component TerminalButton: Button {
         id: control
+        property bool selected: false
         implicitHeight: 36
         padding: 8
         font.family: "monospace"
         font.pixelSize: 13
         background: Rectangle {
-            color: control.down || control.hovered || control.activeFocus ? win.panelColor : "transparent"
-            border.color: control.activeFocus || control.hovered ? theme.accent : win.lineColor
+            color: control.selected || control.down || control.hovered || control.activeFocus ? win.panelColor : "transparent"
+            border.color: control.selected || control.activeFocus || control.hovered ? theme.accent : win.lineColor
             border.width: 1
             radius: Math.min(4, theme.radius)
             opacity: control.enabled ? 1 : 0.45
@@ -168,10 +169,17 @@ ApplicationWindow {
     Dialog {
         id: account; objectName: "account"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
         closePolicy: Popup.CloseOnEscape
+        property bool mailRu: true
+        readonly property string imapServer: mailRu ? "imap.mail.ru" : imap.text
+        readonly property int imapPortNumber: mailRu ? 993 : Number(imapPort.text)
+        readonly property string smtpServer: mailRu ? "smtp.mail.ru" : smtp.text
+        readonly property int smtpPortNumber: mailRu ? 465 : Number(smtpPort.text)
         onOpened: {
             const saved = backend.accountDetails
             if (saved.username) {
                 username.text = saved.username
+                mailRu = saved.imapHost === "imap.mail.ru" && Number(saved.imapPort) === 993
+                         && saved.smtpHost === "smtp.mail.ru" && Number(saved.smtpPort) === 465
                 imap.text = saved.imapHost
                 imapPort.text = String(saved.imapPort)
                 smtp.text = saved.smtpHost
@@ -180,19 +188,31 @@ ApplicationWindow {
                 password.forceActiveFocus()
             } else username.forceActiveFocus()
         }
-        onAccepted: backend.connectAccount(username.text, password.text, imap.text, Number(imapPort.text), smtp.text, Number(smtpPort.text))
+        onAccepted: backend.connectAccount(username.text, password.text, imapServer, imapPortNumber, smtpServer, smtpPortNumber)
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
         ColumnLayout {
             implicitWidth: Math.min(440, win.width - 100); spacing: 10
             Label { text: ">_ " + qsTr("Connect account"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.lineColor }
-            TerminalField { id: username; Layout.fillWidth: true; placeholderText: qsTr("Email or username") }
-            TerminalField { id: password; Layout.fillWidth: true; placeholderText: qsTr("Password or app password"); echoMode: TextInput.Password }
             RowLayout {
+                TerminalButton { objectName: "mailRuPreset"; text: "Mail.ru"; selected: account.mailRu; onClicked: account.mailRu = true }
+                TerminalButton { objectName: "manualPreset"; text: qsTr("Other provider"); selected: !account.mailRu; onClicked: account.mailRu = false }
+                Item { Layout.fillWidth: true }
+            }
+            TerminalField { id: username; Layout.fillWidth: true; placeholderText: qsTr("Email or username") }
+            TerminalField { id: password; Layout.fillWidth: true; placeholderText: account.mailRu ? qsTr("App password") : qsTr("Password or app password"); echoMode: TextInput.Password }
+            TerminalButton {
+                objectName: "mailRuPasswordLink"; Layout.fillWidth: true; visible: account.mailRu
+                text: qsTr("Create a Mail.ru app password")
+                onClicked: Qt.openUrlExternally("https://account.mail.ru/user/2-step-auth/passwords/")
+            }
+            RowLayout {
+                visible: !account.mailRu
                 TerminalField { id: imap; Layout.fillWidth: true; placeholderText: qsTr("IMAP server") }
                 TerminalField { id: imapPort; Layout.preferredWidth: 90; text: "993"; placeholderText: qsTr("Port"); validator: IntValidator { bottom: 1; top: 65535 } }
             }
             RowLayout {
+                visible: !account.mailRu
                 TerminalField { id: smtp; Layout.fillWidth: true; placeholderText: qsTr("SMTP server") }
                 TerminalField { id: smtpPort; Layout.preferredWidth: 90; text: "587"; placeholderText: qsTr("Port"); validator: IntValidator { bottom: 1; top: 65535 } }
             }
@@ -200,7 +220,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 TerminalButton { text: qsTr("Cancel"); onClicked: account.reject() }
-                TerminalButton { text: qsTr("Connect"); onClicked: account.accept() }
+                TerminalButton { text: qsTr("Connect"); enabled: username.text.trim() !== "" && password.text !== "" && (account.mailRu || (imap.text.trim() !== "" && smtp.text.trim() !== "" && imapPort.acceptableInput && smtpPort.acceptableInput)); onClicked: account.accept() }
             }
         }
     }

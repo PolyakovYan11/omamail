@@ -45,9 +45,11 @@ int main(int argc, char *argv[]) {
             });
         }
     }
-    QObject::connect(&backend, &Backend::accountStored, &app, [] {
+    const auto refreshIndicator = [] {
         QProcess::startDetached("omarchy", {"shell", "-q", "local.omamail", "refresh"});
-    });
+    };
+    QObject::connect(&backend, &Backend::accountStored, &app, refreshIndicator);
+    QObject::connect(&backend, &Backend::messageRead, &app, refreshIndicator);
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

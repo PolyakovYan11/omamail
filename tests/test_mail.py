@@ -14,11 +14,33 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_inbox_uses_read_only_and_peek(self, factory):
         client = factory.return_value.__enter__.return_value
-        client.uid.side_effect = [('OK', [b'12']), ('OK', [(b'header', b'From: sender@example.test\r\nSubject: Hello\r\n\r\n')])]
+        client.uid.side_effect = [('OK', [b'12']), ('OK', [b'12']), ('OK', [(b'1 (UID 12 FLAGS ()', b'From: sender@example.test\r\nSubject: Hello\r\n\r\n')])]
         result = mail.main({**self.req, 'action':'inbox'})
         client.select.assert_called_once_with('INBOX', readonly=True)
         self.assertIn('BODY.PEEK', client.uid.call_args.args[2])
         self.assertEqual(result['messages'][0]['subject'], 'Hello')
+        self.assertTrue(result['messages'][0]['unread'])
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_old_unread_is_included_and_flags_are_authoritative(self, factory):
+        client = factory.return_value.__enter__.return_value
+        def reply(command, *args):
+            if command == 'search':
+                return ('OK', [b' '.join(str(i).encode() for i in range(1, 61))] if args[-1] == 'ALL' else [b'1 60'])
+            parts = []
+            for uid in args[0].split(b','):
+                flags = b'FLAGS ()' if uid == b'1' else b'FLAGS (\\Seen)'
+                parts.append((b'1 (UID ' + uid + b' ' + flags, b'From: test@example.test\r\nSubject: Hi\r\n\r\n'))
+                parts.append(b')')
+            return 'OK', parts
+        client.uid.side_effect = reply
+        result = mail.main({**self.req, 'action': 'inbox'})
+        self.assertEqual(len(result['messages']), 51)
+        self.assertEqual(result['messages'][-1]['uid'], '1')
+        self.assertTrue(result['messages'][-1]['unread'])
+        self.assertFalse(result['messages'][0]['unread'])
+        self.assertEqual(result['unreadOmitted'], 0)
+        self.assertEqual(sum(call.args[0] == 'fetch' for call in client.uid.call_args_list), 2)
 
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_opening_message_marks_it_read(self, factory):

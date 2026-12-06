@@ -1,6 +1,7 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -472,7 +473,11 @@ private slots:
         const QString keyring = dir.path() + "/keyring";
         const QString mail = dir.path() + "/mail";
         QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\nexit 0\n"));
-        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ok\":true,\"body\":\"Message body\",\"messages\":[{\"uid\":\"1\",\"from\":\"one\",\"subject\":\"First\",\"date\":\"today\"},{\"uid\":\"2\",\"from\":\"two\",\"subject\":\"Second\",\"date\":\"today\"}]}'\n"));
+        QJsonArray testMessages;
+        for (int i = 0; i < 25; ++i)
+            testMessages.append(QJsonObject{{"uid", QString::number(i + 1)}, {"from", "sender"}, {"subject", "Subject"}, {"date", "today"}, {"unread", i == 19}});
+        const QByteArray payload = QJsonDocument(QJsonObject{{"ok", true}, {"body", "Message body"}, {"messages", testMessages}}).toJson(QJsonDocument::Compact);
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '" + payload + "'\n"));
         QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         Translator translator(dir.path() + "/language");
@@ -497,10 +502,29 @@ private slots:
         QVERIFY(messages);
         QTest::keyClick(window, Qt::Key_Right);
         QVERIFY(window->property("inMessageList").toBool());
-        QTest::keyClick(window, Qt::Key_Down);
-        QCOMPARE(messages->property("currentIndex").toInt(), 1);
+        for (int i = 0; i < 19; ++i) QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(messages->property("currentIndex").toInt(), 19);
+        QTRY_VERIFY(messages->property("contentY").toReal() > 0);
+        QVERIFY(backend.messages().at(19).toMap().value("unread").toBool());
+        auto *current = messages->property("currentItem").value<QQuickItem *>();
+        QVERIFY(current);
+        auto *dot = item(current, "unreadDot");
+        QVERIFY(dot);
+        QVERIFY(dot->isVisible());
+        if (const QString shot = qEnvironmentVariable("OMAMAIL_TEST_SCREENSHOT"); !shot.isEmpty())
+            QVERIFY(window->grabWindow().save(shot));
+        QSignalSpy readSignal(&backend, &Backend::messageRead);
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(backend.body(), QString("Message body"));
+        QCOMPARE(readSignal.count(), 1);
+        QVERIFY(!backend.messages().at(19).toMap().value("unread").toBool());
+        QTRY_COMPARE(messages->property("currentIndex").toInt(), 19);
+        QTRY_VERIFY(messages->property("contentY").toReal() > 0);
+        current = messages->property("currentItem").value<QQuickItem *>();
+        QVERIFY(current);
+        dot = item(current, "unreadDot");
+        QVERIFY(dot);
+        QVERIFY(!dot->isVisible());
         QTest::keyClick(window, Qt::Key_Left);
         QVERIFY(!window->property("inMessageList").toBool());
         QTRY_VERIFY(!backend.busy());

@@ -60,6 +60,20 @@ ApplicationWindow {
     }
 
     // Arrow keys navigate the mailbox only when no text-entry dialog is open.
+    property var visibleMessages: []
+    function syncMessages() {
+        const previousIndex = messages.currentIndex
+        const previousUid = previousIndex >= 0 && previousIndex < visibleMessages.length ? visibleMessages[previousIndex].uid : ""
+        const updated = backend.messages
+        let nextIndex = -1
+        for (let i = 0; i < updated.length; ++i) {
+            if (updated[i].uid === previousUid) { nextIndex = i; break }
+        }
+        if (nextIndex < 0 && updated.length > 0) nextIndex = Math.max(0, Math.min(previousIndex, updated.length - 1))
+        visibleMessages = updated
+        messages.currentIndex = nextIndex
+        if (nextIndex >= 0) Qt.callLater(function() { if (messages.currentIndex >= 0) messages.positionViewAtIndex(messages.currentIndex, ListView.Contain) })
+    }
     property int menuIndex: 0
     property bool inMessageList: false
     readonly property bool navigating: !account.opened && !compose.opened && !help.opened
@@ -158,6 +172,7 @@ ApplicationWindow {
                         }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.lineColor }
                         Label { Layout.fillWidth: true; visible: backend.error !== ""; text: "! " + backend.error; color: theme.colors.red || theme.accent; wrapMode: Text.Wrap; textFormat: Text.PlainText }
+                        Label { Layout.fillWidth: true; visible: backend.unreadOmitted > 0; text: qsTr("More unread messages are not shown."); color: theme.accent; wrapMode: Text.Wrap }
                         Item {
                             visible: !backend.connected; Layout.fillWidth: true; Layout.fillHeight: true
                             ColumnLayout {
@@ -170,8 +185,10 @@ ApplicationWindow {
                         SplitView {
                             visible: backend.connected; Layout.fillWidth: true; Layout.fillHeight: true
                             ListView {
-                                id: messages; objectName: "messages"; SplitView.preferredWidth: Math.min(330, parent.width * 0.45); clip: true; model: backend.messages
+                                id: messages; objectName: "messages"; SplitView.preferredWidth: Math.min(330, parent.width * 0.45); clip: true; model: win.visibleMessages
                                 spacing: 4
+                                onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                                onCountChanged: if (currentIndex >= 0) Qt.callLater(function() { if (messages.currentIndex >= 0) messages.positionViewAtIndex(messages.currentIndex, ListView.Contain) })
                                 delegate: ItemDelegate {
                                     id: messageDelegate
                                     required property var modelData
@@ -184,7 +201,11 @@ ApplicationWindow {
                                     }
                                     contentItem: ColumnLayout {
                                         spacing: 2
-                                        Label { Layout.fillWidth: true; text: "> " + modelData.from; elide: Text.ElideRight; font.bold: true; color: theme.accent; textFormat: Text.PlainText }
+                                        RowLayout {
+                                            Layout.fillWidth: true; spacing: 7
+                                            Rectangle { objectName: "unreadDot"; Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: width / 2; color: theme.colors.red || theme.accent; visible: modelData.unread === true }
+                                            Label { Layout.fillWidth: true; text: modelData.from; elide: Text.ElideRight; font.bold: modelData.unread === true; color: theme.accent; textFormat: Text.PlainText }
+                                        }
                                         Label { Layout.fillWidth: true; text: modelData.subject || qsTr("(No subject)"); elide: Text.ElideRight; textFormat: Text.PlainText }
                                         Label { Layout.fillWidth: true; text: modelData.date; elide: Text.ElideRight; opacity: 0.6; font.pixelSize: 11; textFormat: Text.PlainText }
                                     }
@@ -303,6 +324,7 @@ ApplicationWindow {
         running: win.active && backend.hasAccount && (backend.connected || backend.retryable) && !account.opened && !compose.opened
         onTriggered: if (!backend.busy) backend.refresh()
     }
+    Connections { target: backend; function onMessagesChanged() { win.syncMessages() } }
     Connections { target: backend; function onSent() { compose.close(); recipient.clear(); subject.clear(); draft.clear() } }
     Popup {
         id: help; objectName: "help"; anchors.centerIn: Overlay.overlay; modal: true; focus: true; padding: 24

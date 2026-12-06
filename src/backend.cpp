@@ -25,9 +25,24 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
         } else {
             if (!m_sendFailed || m_action == "send") m_error.clear();
             if (m_action == "inbox") {
-                m_messages = result.value("messages").toList(); m_connected = !m_networkDown; m_retryable = m_networkDown;
+                m_messages = result.value("messages").toList();
+                m_unreadOmitted = qMax(0, result.value("unreadOmitted").toInt());
+                emit messagesChanged();
+                m_connected = !m_networkDown; m_retryable = m_networkDown;
                 if (m_saveAfterLogin) { m_saveAfterLogin = false; storeAccount(); }
-            } else if (m_action == "read") m_body = result.value("body").toString();
+            } else if (m_action == "read") {
+                m_body = result.value("body").toString();
+                for (auto &entry : m_messages) {
+                    auto message = entry.toMap();
+                    if (message.value("uid").toString() == m_readUid) {
+                        message.insert("unread", false);
+                        entry = message;
+                        break;
+                    }
+                }
+                emit messagesChanged();
+                emit messageRead();
+            }
             else if (m_action == "send") { m_sendFailed = false; emit sent(); }
         }
         emit changed();
@@ -92,7 +107,8 @@ void Backend::secretFailure() {
 }
 void Backend::connectAccount(const QString &user, const QString &password, const QString &imap, int imapPort, const QString &smtp, int smtpPort) {
     if (busy()) return;
-    m_connected = false; m_retryable = false; m_pendingReconnect = false; m_sendFailed = false; m_messages.clear(); m_body.clear();
+    m_connected = false; m_retryable = false; m_pendingReconnect = false; m_sendFailed = false; m_messages.clear(); m_unreadOmitted = 0; m_body.clear();
+    emit messagesChanged();
     m_account = {{"username", user}, {"password", password}, {"imapHost", imap}, {"imapPort", imapPort}, {"smtpHost", smtp}, {"smtpPort", smtpPort}};
     m_saveAfterLogin = true;
     refresh();
@@ -126,6 +142,7 @@ void Backend::run(const QString &action, const QVariantMap &extra) {
     QVariantMap request = m_account;
     for (auto it = extra.cbegin(); it != extra.cend(); ++it) request.insert(it.key(), it.value());
     request.insert("action", action); m_action = action;
+    if (action == "read") m_readUid = extra.value("uid").toString();
     if (action == "send") m_sendFailed = false;
     if (!m_sendFailed) m_error.clear();
     m_process.start(m_python, {"-c", QString::fromUtf8(script.readAll())});

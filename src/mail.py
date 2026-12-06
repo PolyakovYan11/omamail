@@ -1,4 +1,4 @@
-import sys, json, ssl, imaplib, smtplib, email
+import sys, json, ssl, imaplib, smtplib, email, re
 import email.policy
 from email.message import EmailMessage
 from email.header import decode_header, make_header
@@ -16,14 +16,42 @@ def main(req):
             client.login(req['username'], req['password'])
             client.select('INBOX', readonly=True)
             typ, data = client.uid('search', None, 'ALL')
-            if typ != 'OK': raise RuntimeError('IMAP search failed')
+            if typ != 'OK' or not data: raise RuntimeError('IMAP search failed')
+            recent = data[0].split()[-50:]
+            typ, data = client.uid('search', None, 'UNSEEN')
+            if typ != 'OK' or not data: raise RuntimeError('IMAP unread search failed')
+            unseen = data[0].split()
+            if any(not uid.isdigit() for uid in recent + unseen): raise RuntimeError('Invalid IMAP message ID')
+            # Include older unread mail as well as recent mail, with a bound on
+            # work for mailboxes containing very large numbers of unread items.
+            unseen_set = set(unseen)
+            selected = set(recent) | set(unseen[-200:])
+            omitted = len(unseen_set - selected)
             messages = []
-            for uid in reversed(data[0].split()[-50:]):
-                typ, parts = client.uid('fetch', uid, '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] RFC822.SIZE)')
-                if typ != 'OK' or not parts or not isinstance(parts[0], tuple): continue
-                header = email.message_from_bytes(parts[0][1])
-                messages.append({'uid': uid.decode('ascii'), 'from': decoded(header.get('From'))[:500], 'subject': decoded(header.get('Subject'))[:500], 'date': decoded(header.get('Date'))[:200]})
-            return {'messages': messages}
+            ordered = sorted(selected, key=int, reverse=True)
+            received = set()
+            for offset in range(0, len(ordered), 50):
+                batch = ordered[offset:offset + 50]
+                typ, parts = client.uid('fetch', b','.join(batch), '(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] RFC822.SIZE)')
+                if typ != 'OK' or not parts:
+                    continue
+                for part in parts:
+                    if not isinstance(part, tuple) or len(part) < 2 or not isinstance(part[0], bytes):
+                        continue
+                    uid_match = re.search(rb'\bUID\s+(\d+)\b', part[0], re.IGNORECASE)
+                    if not uid_match:
+                        continue
+                    uid = uid_match.group(1)
+                    if uid not in selected or uid in received:
+                        continue
+                    received.add(uid)
+                    header = email.message_from_bytes(part[1])
+                    flags = re.search(rb'\bFLAGS\s+\(([^)]*)\)', part[0], re.IGNORECASE)
+                    unread = (not any(flag.lower() == b'\\seen' for flag in flags.group(1).split())) if flags else uid in unseen_set
+                    messages.append({'uid': uid.decode('ascii'), 'from': decoded(header.get('From'))[:500], 'subject': decoded(header.get('Subject'))[:500], 'date': decoded(header.get('Date'))[:200], 'unread': unread})
+            omitted += len((unseen_set & selected) - received)
+            messages.sort(key=lambda message: int(message['uid']), reverse=True)
+            return {'messages': messages, 'unreadOmitted': omitted}
     if req['action'] == 'read':
         uid = req['uid']
         if not uid.isascii() or not uid.isdigit(): raise ValueError('Invalid message ID')
@@ -31,7 +59,6 @@ def main(req):
             client.login(req['username'], req['password'])
             client.select('INBOX', readonly=False)
             typ, size = client.uid('fetch', uid, '(RFC822.SIZE)')
-            import re
             found = re.search(rb'RFC822.SIZE (\d+)', size[0] if size else b'')
             if typ != 'OK' or not found or int(found.group(1)) > 2_000_000: raise RuntimeError('Message is unavailable or larger than 2 MB')
             typ, data = client.uid('fetch', uid, '(BODY[])')

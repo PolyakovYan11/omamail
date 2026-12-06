@@ -5,7 +5,8 @@
 
 class Backend : public QObject {
     Q_OBJECT
-    Q_PROPERTY(QVariantList messages READ messages NOTIFY changed)
+    Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
+    Q_PROPERTY(int unreadOmitted READ unreadOmitted NOTIFY changed)
     Q_PROPERTY(QString body READ body NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
@@ -17,6 +18,7 @@ public:
     explicit Backend(QObject *parent = nullptr, const QString &secretTool = QStringLiteral("secret-tool"),
                      const QString &python = QStringLiteral("python3"));
     QVariantList messages() const { return m_messages; }
+    int unreadOmitted() const { return m_unreadOmitted; }
     QString body() const { return m_body; }
     QString error() const { return m_error; }
     bool busy() const { return m_process.state() != QProcess::NotRunning || m_secret.state() != QProcess::NotRunning; }
@@ -34,8 +36,10 @@ public:
     Q_INVOKABLE void send(const QString &to, const QString &subject, const QString &body);
 signals:
     void changed();
+    void messagesChanged();
     void sent();
     void accountStored();
+    void messageRead();
 private:
     void run(const QString &action, const QVariantMap &extra = {});
     void storeAccount();
@@ -45,7 +49,8 @@ private:
     QString m_secretTool, m_python;
     QVariantMap m_account;
     QVariantList m_messages;
-    QString m_body, m_error, m_action, m_secretAction;
+    QString m_body, m_error, m_action, m_secretAction, m_readUid;
+    int m_unreadOmitted = 0;
     bool m_connected = false, m_saveAfterLogin = false;
     bool m_retryable = false, m_pendingReconnect = false, m_sendFailed = false, m_networkDown = false;
 };

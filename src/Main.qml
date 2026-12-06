@@ -168,7 +168,18 @@ ApplicationWindow {
     Dialog {
         id: account; objectName: "account"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
         closePolicy: Popup.CloseOnEscape
-        onOpened: username.forceActiveFocus()
+        onOpened: {
+            const saved = backend.accountDetails
+            if (saved.username) {
+                username.text = saved.username
+                imap.text = saved.imapHost
+                imapPort.text = String(saved.imapPort)
+                smtp.text = saved.smtpHost
+                smtpPort.text = String(saved.smtpPort)
+                password.text = ""
+                password.forceActiveFocus()
+            } else username.forceActiveFocus()
+        }
         onAccepted: backend.connectAccount(username.text, password.text, imap.text, Number(imapPort.text), smtp.text, Number(smtpPort.text))
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
         ColumnLayout {
@@ -185,7 +196,7 @@ ApplicationWindow {
                 TerminalField { id: smtp; Layout.fillWidth: true; placeholderText: qsTr("SMTP server") }
                 TerminalField { id: smtpPort; Layout.preferredWidth: 90; text: "587"; placeholderText: qsTr("Port"); validator: IntValidator { bottom: 1; top: 65535 } }
             }
-            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7; font.pixelSize: 12; text: qsTr("Password is kept in memory for this session only.") }
+            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7; font.pixelSize: 12; text: qsTr("After a successful login, the account is saved in the system keyring.") }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 TerminalButton { text: qsTr("Cancel"); onClicked: account.reject() }

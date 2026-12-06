@@ -19,7 +19,7 @@
   "IMAP server": "IMAP server",
   "Port": "Port",
   "SMTP server": "SMTP server",
-  "Password is kept in memory for this session only.": "Password is kept in memory for this session only.",
+  "After a successful login, the account is saved in the system keyring.": "After a successful login, the account is saved in the system keyring.",
   "Cancel": "Cancel",
   "To": "To",
   "Subject": "Subject",
@@ -33,5 +33,8 @@
   "Ctrl+Q — quit": "Ctrl+Q — quit",
   "Could not start Python 3": "Could not start Python 3",
   "Mail operation failed": "Mail operation failed",
+  "Saved account is invalid. Connect the account again.": "Saved account is invalid. Connect the account again.",
+  "Could not save the account in the system keyring. It will not be remembered.": "Could not save the account in the system keyring. It will not be remembered.",
+  "Could not access the system keyring. Connect the account again.": "Could not access the system keyring. Connect the account again.",
   "Mail helper is missing": "Mail helper is missing"
 }

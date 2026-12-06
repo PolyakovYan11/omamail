@@ -175,6 +175,50 @@ private slots:
         QVERIFY(backend.messages().isEmpty());
     }
 
+    void accountIsSavedAndRestored() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\nif [ \"$1\" = store ]; then cat > '" + path + "/secret'; else cat '" + path + "/secret'; fi\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ok\":true,\"messages\":[]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        {
+            Backend backend(nullptr, keyring, mail);
+            backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+            QTRY_VERIFY(backend.connected());
+            QTRY_VERIFY(!backend.busy());
+            QVERIFY2(backend.error().isEmpty(), qPrintable(backend.error()));
+            QVERIFY(!backend.accountDetails().contains("password"));
+            QVERIFY(QFile::exists(dir.path() + "/secret"));
+        }
+        {
+            Backend restored(nullptr, keyring, mail);
+            restored.restoreAccount();
+            QTRY_VERIFY(restored.connected());
+            QTRY_VERIFY(!restored.busy());
+            QCOMPARE(restored.accountDetails().value("username").toString(), QString("test@example.test"));
+            QVERIFY(!restored.accountDetails().contains("password"));
+            QVERIFY2(restored.error().isEmpty(), qPrintable(restored.error()));
+        }
+    }
+
+    void keyringFailureIsReported() {
+        QTemporaryDir dir;
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\necho unavailable >&2\nexit 1\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ok\":true,\"messages\":[]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.error().contains("keyring"));
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());

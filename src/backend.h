@@ -10,13 +10,17 @@ class Backend : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
+    Q_PROPERTY(QVariantMap accountDetails READ accountDetails NOTIFY changed)
 public:
-    explicit Backend(QObject *parent = nullptr);
+    explicit Backend(QObject *parent = nullptr, const QString &secretTool = QStringLiteral("secret-tool"),
+                     const QString &python = QStringLiteral("python3"));
     QVariantList messages() const { return m_messages; }
     QString body() const { return m_body; }
     QString error() const { return m_error; }
-    bool busy() const { return m_process.state() != QProcess::NotRunning; }
+    bool busy() const { return m_process.state() != QProcess::NotRunning || m_secret.state() != QProcess::NotRunning; }
     bool connected() const { return m_connected; }
+    QVariantMap accountDetails() const;
+    Q_INVOKABLE void restoreAccount();
     Q_INVOKABLE void connectAccount(const QString &user, const QString &password, const QString &imap, int imapPort, const QString &smtp, int smtpPort);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void read(const QString &uid);
@@ -26,9 +30,12 @@ signals:
     void sent();
 private:
     void run(const QString &action, const QVariantMap &extra = {});
-    QProcess m_process;
+    void storeAccount();
+    void secretFailure();
+    QProcess m_process, m_secret;
+    QString m_secretTool, m_python;
     QVariantMap m_account;
     QVariantList m_messages;
-    QString m_body, m_error, m_action;
-    bool m_connected = false;
+    QString m_body, m_error, m_action, m_secretAction;
+    bool m_connected = false, m_saveAfterLogin = false;
 };

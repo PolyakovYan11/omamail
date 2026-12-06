@@ -27,7 +27,7 @@ target_link_libraries(omamail PRIVATE omamail_core)
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-add_test(NAME mail_protocol_tests COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_SOURCE_DIR}/tests -p test_mail.py)
+add_test(NAME mail_protocol_tests COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_SOURCE_DIR}/tests -p test_*.py)
 add_executable(omamail_tests tests/omamail_tests.cpp src/resources.qrc)
 target_link_libraries(omamail_tests PRIVATE omamail_core Qt6::Test)
 add_test(NAME omamail_tests COMMAND omamail_tests)
@@ -37,6 +37,7 @@ set_tests_properties(omamail_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscr
 # before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)
 install(TARGETS omamail RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(PROGRAMS bin/omamail-monitor DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/omamail.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/omamail.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/omamail)

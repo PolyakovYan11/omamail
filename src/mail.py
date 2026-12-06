@@ -29,12 +29,12 @@ def main(req):
         if not uid.isascii() or not uid.isdigit(): raise ValueError('Invalid message ID')
         with imaplib.IMAP4_SSL(req['imapHost'], int(req['imapPort']), ssl_context=sslctx, timeout=20) as client:
             client.login(req['username'], req['password'])
-            client.select('INBOX', readonly=True)
+            client.select('INBOX', readonly=False)
             typ, size = client.uid('fetch', uid, '(RFC822.SIZE)')
             import re
             found = re.search(rb'RFC822.SIZE (\d+)', size[0] if size else b'')
             if typ != 'OK' or not found or int(found.group(1)) > 2_000_000: raise RuntimeError('Message is unavailable or larger than 2 MB')
-            typ, data = client.uid('fetch', uid, '(BODY.PEEK[])')
+            typ, data = client.uid('fetch', uid, '(BODY[])')
             if typ != 'OK' or not data or not isinstance(data[0], tuple): raise RuntimeError('Could not fetch message')
             msg = email.message_from_bytes(data[0][1], policy=email.policy.default)
             part = msg.get_body(preferencelist=('plain',)) if msg.is_multipart() else msg

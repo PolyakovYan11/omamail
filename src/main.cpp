@@ -6,6 +6,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QProcess>
 #include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
@@ -34,6 +35,9 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
+    QObject::connect(&backend, &Backend::accountStored, &app, [] {
+        QProcess::startDetached("omarchy", {"shell", "-q", "local.omamail", "refresh"});
+    });
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

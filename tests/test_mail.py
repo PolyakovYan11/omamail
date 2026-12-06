@@ -20,6 +20,15 @@ class MailTest(unittest.TestCase):
         self.assertIn('BODY.PEEK', client.uid.call_args.args[2])
         self.assertEqual(result['messages'][0]['subject'], 'Hello')
 
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_opening_message_marks_it_read(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 50)']), ('OK', [(b'body', b'Content-Type: text/plain\r\n\r\nhello')])]
+        result = mail.main({**self.req, 'action': 'read', 'uid': '1'})
+        client.select.assert_called_once_with('INBOX', readonly=False)
+        self.assertEqual(client.uid.call_args.args[2], '(BODY[])')
+        self.assertEqual(result['body'], 'hello')
+
     @patch.object(mail.smtplib, 'SMTP')
     def test_send_requires_starttls_before_login(self, factory):
         client = factory.return_value

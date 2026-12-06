@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Watch the saved account's unread inbox count without exposing credentials."""
+import imaplib
+import json
+import re
+import ssl
+import subprocess
+import sys
+import time
+
+
+def emit(status, unread=None):
+    value = {'status': status}
+    if unread is not None:
+        value['unread'] = unread
+    print(json.dumps(value, separators=(',', ':')), flush=True)
+
+
+def load_account():
+    result = subprocess.run(['secret-tool', 'lookup', 'application', 'omamail', 'profile', 'default'],
+                            capture_output=True, timeout=30, check=False)
+    if result.returncode:
+        if result.stderr:
+            raise RuntimeError('Keyring unavailable')
+        return None
+    if len(result.stdout) > 16384:
+        raise ValueError('Invalid account')
+    account = json.loads(result.stdout)
+    if not isinstance(account, dict):
+        raise ValueError('Invalid account')
+    host, user, password, port = (account.get('imapHost'), account.get('username'),
+                                  account.get('password'), account.get('imapPort'))
+    if not all(isinstance(s, str) and 0 < len(s) <= 1024 for s in (host, user, password)):
+        raise ValueError('Invalid account')
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError('Invalid account')
+    return host, user, password, port
+
+
+def unread_count(client):
+    status, data = client.status('INBOX', '(UNSEEN)')
+    if status != 'OK' or not data or not isinstance(data[0], bytes):
+        raise RuntimeError('Unable to check inbox')
+    match = re.search(rb'\bUNSEEN\s+(\d{1,10})\b', data[0], re.IGNORECASE)
+    if not match:
+        raise RuntimeError('Invalid inbox status')
+    return int(match.group(1))
+
+
+def watch(account):
+    host, user, password, port = account
+    with imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=20) as client:
+        client.login(user, password)
+        status, _ = client.select('INBOX', readonly=True)
+        if status != 'OK':
+            raise RuntimeError('Unable to open inbox')
+        while True:
+            emit('online', unread_count(client))
+            if 'IDLE' in client.capabilities and hasattr(client, 'idle'):
+                with client.idle(duration=25 * 60) as idler:
+                    for kind, _ in idler:
+                        if kind.upper() in ('EXISTS', 'EXPUNGE', 'FETCH', 'RECENT'):
+                            break
+            else:
+                # Servers without IDLE have no push mechanism.
+                time.sleep(120)
+
+
+def main():
+    while True:
+        try:
+            account = load_account()
+            if account is None:
+                emit('no_account')
+                return
+            watch(account)
+        except (OSError, ValueError, RuntimeError, imaplib.IMAP4.error, subprocess.SubprocessError):
+            emit('error')
+            time.sleep(60)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (BrokenPipeError, KeyboardInterrupt):
+        sys.exit(0)

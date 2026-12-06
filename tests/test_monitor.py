@@ -1,0 +1,47 @@
+import importlib.machinery
+import importlib.util
+import io
+import json
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+loader = importlib.machinery.SourceFileLoader('monitor', str(Path(__file__).parent.parent / 'bin/omamail-monitor'))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+monitor = importlib.util.module_from_spec(spec)
+loader.exec_module(monitor)
+
+
+class MonitorTest(unittest.TestCase):
+    def test_unseen_count_and_invalid_response(self):
+        client = MagicMock()
+        client.status.return_value = ('OK', [b'INBOX (UNSEEN 12)'])
+        self.assertEqual(monitor.unread_count(client), 12)
+        client.status.return_value = ('OK', [b'INBOX (UNSEEN nope)'])
+        with self.assertRaises(RuntimeError):
+            monitor.unread_count(client)
+
+    @patch.object(monitor.imaplib, 'IMAP4_SSL')
+    def test_idle_push_updates_unread(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'2'])
+        client.capabilities = ('IMAP4REV1', 'IDLE')
+        client.status.side_effect = [('OK', [b'INBOX (UNSEEN 0)']), ('OK', [b'INBOX (UNSEEN 1)']), RuntimeError('stop')]
+        client.idle.return_value.__enter__.return_value = [('EXISTS', [b'2'])]
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaisesRegex(RuntimeError, 'stop'):
+            monitor.watch(('imap.example.test', 'user', 'secret', 993))
+        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([x['unread'] for x in lines], [0, 1])
+        client.select.assert_called_once_with('INBOX', readonly=True)
+        self.assertNotIn('secret', out.getvalue())
+
+    @patch.object(monitor.subprocess, 'run')
+    def test_missing_account_does_not_connect(self, run):
+        run.return_value.returncode = 1
+        run.return_value.stderr = b''
+        self.assertIsNone(monitor.load_account())
+
+if __name__ == '__main__':
+    unittest.main()

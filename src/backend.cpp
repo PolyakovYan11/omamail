@@ -50,6 +50,8 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
             }
         } else if (!ok) {
             secretFailure();
+        } else {
+            emit accountStored();
         }
         emit changed();
     });

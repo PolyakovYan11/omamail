@@ -28,6 +28,7 @@ public:
 signals:
     void changed();
     void sent();
+    void accountStored();
 private:
     void run(const QString &action, const QVariantMap &extra = {});
     void storeAccount();

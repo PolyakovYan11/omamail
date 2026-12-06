@@ -1,8 +1,6 @@
 {
   "DISCONNECTED": "НЕТ СОЕДИНЕНИЯ",
   "MAILBOX": "ПОЧТА",
-  "  Inbox": "  Входящие",
-  "F1 shortcuts   ·   Ctrl+Q quit": "F1 клавиши   ·   Ctrl+Q выход",
   "Keyboard shortcuts": "Сочетания клавиш",
   "F1 — show or hide shortcuts": "F1 — показать или скрыть сочетания",
   "Ctrl+Q — quit": "Ctrl+Q — выход",
@@ -17,9 +15,7 @@
   "Email or username": "Почта или имя пользователя",
   "Password or app password": "Пароль или пароль приложения",
   "IMAP server": "Сервер IMAP",
-  "IMAP TLS port": "Порт IMAP TLS",
   "SMTP server": "Сервер SMTP",
-  "SMTP TLS port": "Порт SMTP TLS",
   "Password is kept in memory for this session only.": "Пароль хранится в памяти только во время работы приложения.",
   "To": "Кому",
   "Subject": "Тема",
@@ -27,5 +23,15 @@
   "Send": "Отправить",
   "Could not start Python 3": "Не удалось запустить Python 3",
   "Mail operation failed": "Ошибка работы с почтой",
-  "Mail helper is missing": "Почтовый модуль не найден"
+  "Mail helper is missing": "Почтовый модуль не найден",
+  "Inbox": "Входящие",
+  "INBOX": "ВХОДЯЩИЕ",
+  "ACTIONS": "КОМАНДЫ",
+  "Cancel": "Отмена",
+  "Connect": "Подключить",
+  "Ctrl+O connect  |  Ctrl+R refresh  |  Ctrl+N compose  |  F1 help  |  Ctrl+Q quit": "Ctrl+O подключить  |  Ctrl+R обновить  |  Ctrl+N написать  |  F1 помощь  |  Ctrl+Q выход",
+  "Ctrl+O — connect account": "Ctrl+O — подключить аккаунт",
+  "Ctrl+R — refresh inbox": "Ctrl+R — обновить входящие",
+  "Ctrl+N — compose": "Ctrl+N — написать письмо",
+  "Port": "Порт"
 }

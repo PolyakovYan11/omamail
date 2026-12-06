@@ -387,6 +387,13 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
 
+        auto *account = window->findChild<QObject *>("account");
+        QVERIFY(account);
+        QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
+        QTRY_VERIFY(account->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!account->property("visible").toBool());
+
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);
         QTest::keyClick(window, Qt::Key_F1);

@@ -15,5 +15,8 @@ Requires Qt 6, CMake, a C++ compiler, and Python 3. Run `bin/test`, then `cmake 
 | Shortcut | Action |
 | --- | --- |
 | Super+Ctrl+M | Toggle the Omarchy widget |
+| Ctrl+O | Connect an account |
+| Ctrl+R | Refresh the inbox |
+| Ctrl+N | Compose a message |
 | F1 | Show shortcuts |
 | Ctrl+Q | Quit |

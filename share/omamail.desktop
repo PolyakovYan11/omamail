@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OmaMail
+Comment=Read and send email
+Comment[ru]=Чтение и отправка почты
+Exec=omamail
+Icon=omamail
+Terminal=false
+Categories=Network;Email;
+StartupWMClass=omamail

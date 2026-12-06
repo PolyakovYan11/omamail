@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "local.omamail",
+  "name": "OmaMail",
+  "version": "0.1.0",
+  "author": "local",
+  "description": "Quick access to OmaMail",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": { "displayName": "OmaMail", "description": "Open the mail client", "category": "Tools", "allowMultiple": false, "defaultSection": "right" }
+}

@@ -1,0 +1,19 @@
+# OmaMail
+
+A keyboard-oriented mail client and Omarchy shell launcher using the current Omarchy theme.
+
+## Current capabilities
+
+Connect one account for the current session with an IMAP-over-TLS server (usually port 993) and an SMTP server using implicit TLS (port 465) or STARTTLS (other ports, usually 587). Read up to 50 recent inbox messages as plain text and send a plain-text message. The password stays in memory; enter it again after restarting. Providers may require an app password. OAuth, HTML, attachments, other folders, persistent settings, background synchronization and unread counts are not implemented. Sending does not save a copy to Sent. Opening messages uses IMAP PEEK and does not mark them read.
+
+The widget is a launcher, not a live inbox preview. It does not connect to a mail server independently.
+
+## Build and test
+
+Requires Qt 6, CMake, a C++ compiler, and Python 3. Run `bin/test`, then `cmake --install build --prefix ~/.local`. The shell plugin is in `plugin/`.
+
+| Shortcut | Action |
+| --- | --- |
+| Super+Ctrl+M | Toggle the Omarchy widget |
+| F1 | Show shortcuts |
+| Ctrl+Q | Quit |

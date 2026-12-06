@@ -42,5 +42,6 @@
   "Create a Google app password": "Создать пароль приложения Google",
   "Google requires 2-Step Verification for app passwords.": "Для пароля приложения Google нужна двухэтапная аутентификация.",
   "Arrow keys navigate  |  Enter select  |  F1 help  |  Ctrl+Q quit": "Стрелки выбор  |  Enter открыть  |  F1 помощь  |  Ctrl+Q выход",
-  "Arrow keys — navigate; Enter — select": "Стрелки — перемещение; Enter — выбор"
+  "Arrow keys — navigate; Enter — select": "Стрелки — перемещение; Enter — выбор",
+  "Check connection": "Проверить соединение"
 }

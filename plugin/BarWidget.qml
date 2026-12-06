@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell.Io
+import Quickshell.Networking
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -15,6 +16,8 @@ BarWidget {
   readonly property bool monitoringEnabled: setting("monitorEnabled", true) !== false
   property bool restartRequested: false
   property bool ready: false
+  readonly property bool networkOnline: Networking.connectivity === NetworkConnectivity.Full
+  onNetworkOnlineChanged: if (ready && networkOnline && monitoringEnabled && monitorStatus !== "auth_error") refreshMonitor()
   readonly property bool opened: popupOpen
   function open() { popupOpen = true }
   function close() { popupOpen = false }
@@ -38,7 +41,7 @@ BarWidget {
     if (line.length > 200) return
     try {
       var parsed = JSON.parse(line)
-      if (["online", "error", "no_account"].indexOf(parsed.status) < 0) return
+      if (["online", "error", "auth_error", "no_account"].indexOf(parsed.status) < 0) return
       if (parsed.status === "online" && (typeof parsed.unread !== "number" || !Number.isInteger(parsed.unread) || parsed.unread < 0 || parsed.unread > 9999999999)) return
       monitorStatus = parsed.status
       hasUnread = parsed.status === "online" && parsed.unread > 0
@@ -75,7 +78,7 @@ BarWidget {
   WidgetButton {
     id: button; anchors.fill: parent; bar: root.bar
     text: "󰇮"
-    tooltipText: root.monitorStatus === "error" ? strings.t("error") : (root.hasUnread ? strings.t("unread") : strings.t("open"))
+    tooltipText: root.monitorStatus === "auth_error" ? strings.t("authError") : root.monitorStatus === "error" ? strings.t("error") : (root.hasUnread ? strings.t("unread") : strings.t("open"))
     onPressed: function(mouseButton) { root.toggle() }
     Rectangle {
       visible: root.hasUnread
@@ -98,7 +101,7 @@ BarWidget {
       Text { text: ">_ OMAMAIL"; textFormat: Text.PlainText; color: Commons.Color.popups.text; font.family: Style.font.family; font.pixelSize: Style.font.subtitle; font.bold: true }
       Text {
         width: parent.width; textFormat: Text.PlainText
-        text: !root.monitoringEnabled ? strings.t("disabled") : root.monitorStatus === "error" ? strings.t("error") : root.monitorStatus === "no_account" ? strings.t("noAccount") : root.hasUnread ? strings.t("unread") : root.monitorStatus === "online" ? strings.t("noUnread") : strings.t("checking")
+        text: !root.monitoringEnabled ? strings.t("disabled") : root.monitorStatus === "auth_error" ? strings.t("authError") : root.monitorStatus === "error" ? strings.t("error") : root.monitorStatus === "no_account" ? strings.t("noAccount") : root.hasUnread ? strings.t("unread") : root.monitorStatus === "online" ? strings.t("noUnread") : strings.t("checking")
         color: Commons.Color.popups.text; font.family: Style.font.family; font.pixelSize: Style.font.body; wrapMode: Text.Wrap
       }
       Text { width: parent.width; text: strings.t("background"); textFormat: Text.PlainText; color: Commons.Color.popups.text; font.family: Style.font.family; font.pixelSize: Style.font.body; wrapMode: Text.Wrap }

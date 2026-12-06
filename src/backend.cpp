@@ -2,26 +2,36 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTimer>
 
 Backend::Backend(QObject *parent, const QString &secretTool, const QString &python)
     : QObject(parent), m_secretTool(secretTool), m_python(python) {
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) { m_error = tr("Could not start Python 3"); emit changed(); }
+        if (error == QProcess::FailedToStart) {
+            m_error = tr("Could not start Python 3"); m_connected = false;
+            m_pendingReconnect = false; emit changed();
+        }
     });
     connect(&m_process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this](int code, QProcess::ExitStatus status) {
         const auto result = QJsonDocument::fromJson(m_process.readAllStandardOutput()).object().toVariantMap();
         if (status != QProcess::NormalExit || code != 0 || !result.value("ok").toBool()) {
-            m_error = result.value("error", tr("Mail operation failed")).toString();
-            m_saveAfterLogin = false;
+            const bool connectionError = result.value("connection_error").toBool() || status != QProcess::NormalExit;
+            if (m_action == "send") m_sendFailed = true;
+            if (!m_sendFailed || m_action == "send")
+                m_error = result.value("error", tr("Mail operation failed")).toString();
+            if (m_action == "inbox" || connectionError) m_connected = false;
+            m_retryable = connectionError;
+            if (!connectionError) m_saveAfterLogin = false;
         } else {
-            m_error.clear();
+            if (!m_sendFailed || m_action == "send") m_error.clear();
             if (m_action == "inbox") {
-                m_messages = result.value("messages").toList(); m_connected = true;
+                m_messages = result.value("messages").toList(); m_connected = !m_networkDown; m_retryable = m_networkDown;
                 if (m_saveAfterLogin) { m_saveAfterLogin = false; storeAccount(); }
             } else if (m_action == "read") m_body = result.value("body").toString();
-            else if (m_action == "send") emit sent();
+            else if (m_action == "send") { m_sendFailed = false; emit sent(); }
         }
         emit changed();
+        QTimer::singleShot(0, this, &Backend::runPendingReconnect);
     });
     connect(&m_secret, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) secretFailure();
@@ -54,6 +64,7 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
             emit accountStored();
         }
         emit changed();
+        QTimer::singleShot(0, this, &Backend::runPendingReconnect);
     });
 }
 QVariantMap Backend::accountDetails() const {
@@ -81,12 +92,31 @@ void Backend::secretFailure() {
 }
 void Backend::connectAccount(const QString &user, const QString &password, const QString &imap, int imapPort, const QString &smtp, int smtpPort) {
     if (busy()) return;
-    m_connected = false; m_messages.clear(); m_body.clear();
+    m_connected = false; m_retryable = false; m_pendingReconnect = false; m_sendFailed = false; m_messages.clear(); m_body.clear();
     m_account = {{"username", user}, {"password", password}, {"imapHost", imap}, {"imapPort", imapPort}, {"smtpHost", smtp}, {"smtpPort", smtpPort}};
     m_saveAfterLogin = true;
     refresh();
 }
 void Backend::refresh() { run("inbox"); }
+void Backend::reconnect() { m_networkDown = false; refresh(); }
+void Backend::networkOffline() {
+    if (!hasAccount()) return;
+    m_networkDown = true;
+    m_connected = false;
+    m_retryable = true;
+    emit changed();
+}
+void Backend::networkAvailable() {
+    m_networkDown = false;
+    if (!hasAccount()) return;
+    m_pendingReconnect = true;
+    runPendingReconnect();
+}
+void Backend::runPendingReconnect() {
+    if (!m_pendingReconnect || busy() || !hasAccount()) return;
+    m_pendingReconnect = false;
+    refresh();
+}
 void Backend::read(const QString &uid) { m_body.clear(); run("read", {{"uid", uid}}); }
 void Backend::send(const QString &to, const QString &subject, const QString &body) { run("send", {{"to", to}, {"subject", subject}, {"body", body}}); }
 void Backend::run(const QString &action, const QVariantMap &extra) {
@@ -95,7 +125,9 @@ void Backend::run(const QString &action, const QVariantMap &extra) {
     if (!script.open(QIODevice::ReadOnly)) { m_error = tr("Mail helper is missing"); emit changed(); return; }
     QVariantMap request = m_account;
     for (auto it = extra.cbegin(); it != extra.cend(); ++it) request.insert(it.key(), it.value());
-    request.insert("action", action); m_action = action; m_error.clear();
+    request.insert("action", action); m_action = action;
+    if (action == "send") m_sendFailed = false;
+    if (!m_sendFailed) m_error.clear();
     m_process.start(m_python, {"-c", QString::fromUtf8(script.readAll())});
     m_process.write(QJsonDocument(QJsonObject::fromVariantMap(request)).toJson(QJsonDocument::Compact));
     m_process.closeWriteChannel(); emit changed();

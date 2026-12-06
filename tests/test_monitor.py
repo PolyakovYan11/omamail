@@ -37,6 +37,13 @@ class MonitorTest(unittest.TestCase):
         client.select.assert_called_once_with('INBOX', readonly=True)
         self.assertNotIn('secret', out.getvalue())
 
+    @patch.object(monitor.imaplib, 'IMAP4_SSL')
+    def test_auth_failure_is_not_a_connection_retry(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.login.side_effect = monitor.imaplib.IMAP4.error('bad password')
+        with self.assertRaises(monitor.AuthenticationError):
+            monitor.watch(('imap.example.test', 'user', 'secret', 993))
+
     @patch.object(monitor.subprocess, 'run')
     def test_missing_account_does_not_connect(self, run):
         run.return_value.returncode = 1

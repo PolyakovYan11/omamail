@@ -9,6 +9,10 @@ import sys
 import time
 
 
+class AuthenticationError(Exception):
+    pass
+
+
 def emit(status, unread=None):
     value = {'status': status}
     if unread is not None:
@@ -50,7 +54,12 @@ def unread_count(client):
 def watch(account):
     host, user, password, port = account
     with imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=20) as client:
-        client.login(user, password)
+        try:
+            client.login(user, password)
+        except imaplib.IMAP4.abort:
+            raise
+        except imaplib.IMAP4.error:
+            raise AuthenticationError() from None
         status, _ = client.select('INBOX', readonly=True)
         if status != 'OK':
             raise RuntimeError('Unable to open inbox')
@@ -74,6 +83,9 @@ def main():
                 emit('no_account')
                 return
             watch(account)
+        except AuthenticationError:
+            emit('auth_error')
+            return
         except (OSError, ValueError, RuntimeError, imaplib.IMAP4.error, subprocess.SubprocessError):
             emit('error')
             time.sleep(60)

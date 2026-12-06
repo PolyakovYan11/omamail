@@ -1,1 +1,14 @@
-{"open":"Open OmaMail", "launch":"Open mail →", "unread":"You have unread mail", "noUnread":"No unread mail", "noAccount":"Connect an account in OmaMail", "checking":"Checking mail…", "error":"Mail check unavailable", "disabled":"Mail checking is off", "background":"Checks your saved inbox in the background.", "disable":"Turn off checking", "enable":"Turn on checking"}
+{
+  "open": "Open OmaMail",
+  "launch": "Open mail →",
+  "unread": "You have unread mail",
+  "noUnread": "No unread mail",
+  "noAccount": "Connect an account in OmaMail",
+  "checking": "Checking mail…",
+  "error": "Mail check unavailable",
+  "disabled": "Mail checking is off",
+  "background": "Checks your saved inbox in the background.",
+  "disable": "Turn off checking",
+  "enable": "Turn on checking",
+  "authError": "Sign-in failed. Check your password in OmaMail."
+}

@@ -61,4 +61,4 @@ if __name__ == '__main__':
         request = json.load(sys.stdin)
         print(json.dumps({'ok': True, **main(request)}, ensure_ascii=False))
     except Exception as exc:
-        print(json.dumps({'ok': False, 'error': str(exc)}, ensure_ascii=False))
+        print(json.dumps({'ok': False, 'error': str(exc), 'connection_error': isinstance(exc, (OSError, imaplib.IMAP4.abort, smtplib.SMTPServerDisconnected)) and not isinstance(exc, ssl.SSLCertVerificationError)}, ensure_ascii=False))

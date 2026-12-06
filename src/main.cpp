@@ -2,6 +2,7 @@
 
 #include <QGuiApplication>
 #include <QIcon>
+#include <QNetworkInformation>
 #include <QKeySequence>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -35,6 +36,15 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
+    if (QNetworkInformation::loadDefaultBackend()) {
+        if (auto *network = QNetworkInformation::instance()) {
+            QObject::connect(network, &QNetworkInformation::reachabilityChanged, &backend,
+                             [&backend](QNetworkInformation::Reachability state) {
+                if (state == QNetworkInformation::Reachability::Disconnected) backend.networkOffline();
+                else if (state != QNetworkInformation::Reachability::Unknown && !backend.connected()) backend.networkAvailable();
+            });
+        }
+    }
     QObject::connect(&backend, &Backend::accountStored, &app, [] {
         QProcess::startDetached("omarchy", {"shell", "-q", "local.omamail", "refresh"});
     });

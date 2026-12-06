@@ -96,7 +96,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+O"; enabled: !backend.busy && !account.opened && !compose.opened; onActivated: account.open() }
-    Shortcut { sequence: "Ctrl+R"; enabled: backend.connected && !backend.busy && !account.opened && !compose.opened; onActivated: backend.refresh() }
+    Shortcut { sequence: "Ctrl+R"; enabled: backend.hasAccount && !backend.busy && !account.opened && !compose.opened; onActivated: backend.reconnect() }
     Shortcut { sequence: "Ctrl+N"; enabled: backend.connected && !backend.busy && !account.opened && !compose.opened; onActivated: compose.open() }
 
     Item {
@@ -116,10 +116,14 @@ ApplicationWindow {
                     Label { text: "OMAMAIL"; color: theme.foreground; font.bold: true; font.pixelSize: 16; font.letterSpacing: 1 }
                     Label { text: " / mail client"; color: theme.foreground; opacity: 0.55; font.pixelSize: 12 }
                     Item { Layout.fillWidth: true }
-                    Label {
-                        text: "[ " + (backend.busy ? qsTr("WORKING") : (backend.connected ? qsTr("CONNECTED") : qsTr("DISCONNECTED"))) + " ]"
-                        color: backend.connected ? theme.accent : theme.foreground
-                        opacity: backend.connected ? 1 : 0.65; font.pixelSize: 12
+                    TerminalButton {
+                        objectName: "connectionButton"
+                        text: backend.busy ? qsTr("WORKING") : (backend.connected ? qsTr("CONNECTED") : qsTr("DISCONNECTED"))
+                        enabled: !backend.busy
+                        Accessible.name: qsTr("Check connection")
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Check connection")
+                        onClicked: { if (backend.hasAccount) backend.reconnect(); else account.open() }
                     }
                 }
             }
@@ -292,6 +296,12 @@ ApplicationWindow {
                 TerminalButton { text: qsTr("Send"); enabled: !backend.busy && recipient.text.trim() !== ""; onClicked: backend.send(recipient.text, subject.text, draft.text) }
             }
         }
+    }
+    // While the window is active, verify the server and retry transient failures.
+    Timer {
+        interval: 60000; repeat: true
+        running: win.active && backend.hasAccount && (backend.connected || backend.retryable) && !account.opened && !compose.opened
+        onTriggered: if (!backend.busy) backend.refresh()
     }
     Connections { target: backend; function onSent() { compose.close(); recipient.clear(); subject.clear(); draft.clear() } }
     Popup {

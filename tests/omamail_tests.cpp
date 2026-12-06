@@ -204,6 +204,67 @@ private slots:
         }
     }
 
+    void reconnectsAfterConnectionReturns() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat > '" + path + "/secret'\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\necho call >> '" + path + "/calls'\nif [ -e '" + path + "/offline' ]; then printf '%s' '{\"ok\":false,\"connection_error\":true,\"error\":\"offline\"}'; else printf '%s' '{\"ok\":true,\"messages\":[]}'; fi\n"));
+        QVERIFY(write(dir.path() + "/offline", "1"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(!backend.connected());
+        QVERIFY(backend.retryable());
+        QVERIFY(!QFile::exists(dir.path() + "/secret"));
+        QVERIFY(QFile::remove(dir.path() + "/offline"));
+        backend.networkAvailable();
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(QFile::exists(dir.path() + "/secret"));
+        backend.networkOffline();
+        QVERIFY(!backend.connected());
+        backend.networkAvailable();
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(lines(dir.path() + "/calls") >= 3);
+        backend.refresh();
+        backend.networkOffline();
+        backend.networkAvailable();
+        QTRY_VERIFY(lines(dir.path() + "/calls") >= 5);
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.connected());
+    }
+
+    void failedSendIsNotRetriedOnReconnect() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
+        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\nprintf '%s\\n' \"$request\" >> '" + path + "/requests'\ncase \"$request\" in *send*) printf '%s' '{\"ok\":false,\"connection_error\":true,\"error\":\"send failed\"}';; *) printf '%s' '{\"ok\":true,\"messages\":[]}';; esac\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        backend.send("other@example.test", "subject", "body");
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.error(), QString("send failed"));
+        QVERIFY(!backend.connected());
+        backend.networkAvailable();
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.error(), QString("send failed"));
+        QFile requests(dir.path() + "/requests");
+        QVERIFY(requests.open(QIODevice::ReadOnly));
+        QCOMPARE(requests.readAll().count("\"action\":\"send\""), 1);
+    }
+
     void keyringFailureIsReported() {
         QTemporaryDir dir;
         const QString keyring = dir.path() + "/keyring";
@@ -442,6 +503,14 @@ private slots:
         QTRY_COMPARE(backend.body(), QString("Message body"));
         QTest::keyClick(window, Qt::Key_Left);
         QVERIFY(!window->property("inMessageList").toBool());
+        QTRY_VERIFY(!backend.busy());
+        backend.networkOffline();
+        QVERIFY(!backend.connected());
+        auto *connection = window->findChild<QObject *>("connectionButton");
+        QVERIFY(connection);
+        QVERIFY(QMetaObject::invokeMethod(connection, "clicked"));
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
         QCoreApplication::removeTranslator(&translator);
     }
 
@@ -496,6 +565,12 @@ private slots:
         QCOMPARE(account->property("provider").toString(), QString("manual"));
         QVERIFY(QMetaObject::invokeMethod(mailRu, "clicked"));
         QCOMPARE(account->property("provider").toString(), QString("mailru"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!account->property("visible").toBool());
+        auto *connection = window->findChild<QObject *>("connectionButton");
+        QVERIFY(connection);
+        QVERIFY(QMetaObject::invokeMethod(connection, "clicked"));
+        QTRY_VERIFY(account->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!account->property("visible").toBool());
 

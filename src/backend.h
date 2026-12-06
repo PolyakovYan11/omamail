@@ -10,6 +10,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool connected READ connected NOTIFY changed)
+    Q_PROPERTY(bool hasAccount READ hasAccount NOTIFY changed)
+    Q_PROPERTY(bool retryable READ retryable NOTIFY changed)
     Q_PROPERTY(QVariantMap accountDetails READ accountDetails NOTIFY changed)
 public:
     explicit Backend(QObject *parent = nullptr, const QString &secretTool = QStringLiteral("secret-tool"),
@@ -19,10 +21,15 @@ public:
     QString error() const { return m_error; }
     bool busy() const { return m_process.state() != QProcess::NotRunning || m_secret.state() != QProcess::NotRunning; }
     bool connected() const { return m_connected; }
+    bool hasAccount() const { return !m_account.isEmpty(); }
+    bool retryable() const { return m_retryable; }
     QVariantMap accountDetails() const;
     Q_INVOKABLE void restoreAccount();
     Q_INVOKABLE void connectAccount(const QString &user, const QString &password, const QString &imap, int imapPort, const QString &smtp, int smtpPort);
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void reconnect();
+    void networkOffline();
+    void networkAvailable();
     Q_INVOKABLE void read(const QString &uid);
     Q_INVOKABLE void send(const QString &to, const QString &subject, const QString &body);
 signals:
@@ -33,10 +40,12 @@ private:
     void run(const QString &action, const QVariantMap &extra = {});
     void storeAccount();
     void secretFailure();
+    void runPendingReconnect();
     QProcess m_process, m_secret;
     QString m_secretTool, m_python;
     QVariantMap m_account;
     QVariantList m_messages;
     QString m_body, m_error, m_action, m_secretAction;
     bool m_connected = false, m_saveAfterLogin = false;
+    bool m_retryable = false, m_pendingReconnect = false, m_sendFailed = false, m_networkDown = false;
 };

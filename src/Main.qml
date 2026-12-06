@@ -76,15 +76,22 @@ ApplicationWindow {
     }
     property int menuIndex: 0
     property bool inMessageList: false
-    readonly property bool navigating: !account.opened && !compose.opened && !help.opened
+    readonly property bool navigating: !account.opened && !compose.opened && !help.opened && !deleteDialog.opened && !markAllDialog.opened
     function menuEnabled(index) {
-        return index < 2 ? !backend.busy : backend.connected && !backend.busy
+        const count = backend.accounts.length
+        if (backend.busy) return false
+        return index < count + 2 || backend.connected
     }
     function moveMenu(direction) {
-        let next = menuIndex
-        for (let i = 0; i < 4; ++i) {
-            next = (next + direction + 4) % 4
-            if (menuEnabled(next)) { menuIndex = next; return }
+        const total = backend.accounts.length + 4
+        let next = Math.min(menuIndex, total - 1)
+        for (let i = 0; i < total; ++i) {
+            next = (next + direction + total) % total
+            if (menuEnabled(next)) {
+                menuIndex = next
+                if (next < backend.accounts.length) accountsView.positionViewAtIndex(next, ListView.Contain)
+                return
+            }
         }
     }
     function activateSelection() {
@@ -92,12 +99,14 @@ ApplicationWindow {
             if (!backend.busy && messages.currentIndex >= 0 && messages.currentIndex < backend.messages.length)
                 backend.read(backend.messages[messages.currentIndex].uid)
         } else if (menuEnabled(menuIndex)) {
-            if (menuIndex === 0 && backend.connected && messages.count > 0) {
+            const count = backend.accounts.length
+            if (menuIndex < count) backend.selectAccount(menuIndex)
+            else if (menuIndex === count && backend.connected && messages.count > 0) {
                 inMessageList = true
                 if (messages.currentIndex < 0) messages.currentIndex = 0
-            } else if (menuIndex === 1) account.open()
-            else if (menuIndex === 2) backend.refresh()
-            else if (menuIndex === 3) compose.open()
+            } else if (menuIndex === count + 1) account.open()
+            else if (menuIndex === count + 2) backend.refresh()
+            else if (menuIndex === count + 3) compose.open()
         }
     }
     Shortcut { sequence: "Up"; enabled: win.navigating; onActivated: { if (win.inMessageList) messages.decrementCurrentIndex(); else win.moveMenu(-1) } }
@@ -106,6 +115,23 @@ ApplicationWindow {
     Shortcut { sequence: "Right"; enabled: win.navigating && backend.connected && messages.count > 0; onActivated: { win.inMessageList = true; if (messages.currentIndex < 0) messages.currentIndex = 0 } }
     Shortcut { sequence: "Return"; enabled: win.navigating; onActivated: win.activateSelection() }
     Shortcut { sequence: "Enter"; enabled: win.navigating; onActivated: win.activateSelection() }
+
+    Shortcut {
+        sequence: "Delete"; enabled: win.navigating && win.inMessageList && backend.connected && !backend.busy && messages.currentIndex >= 0
+        onActivated: win.requestDelete()
+    }
+    Shortcut {
+        sequence: "Backspace"; enabled: win.navigating && win.inMessageList && backend.connected && !backend.busy && messages.currentIndex >= 0
+        onActivated: win.requestDelete()
+    }
+    Shortcut { sequence: "Ctrl+Shift+R"; enabled: win.navigating && backend.connected && !backend.busy; onActivated: markAllDialog.open() }
+    function requestDelete() {
+        const index = messages.currentIndex
+        if (index < 0 || index >= visibleMessages.length || backend.busy) return
+        deleteDialog.messageUid = visibleMessages[index].uid
+        deleteDialog.messageSubject = visibleMessages[index].subject || qsTr("(No subject)")
+        deleteDialog.open()
+    }
 
     Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
@@ -151,12 +177,43 @@ ApplicationWindow {
                         anchors.fill: parent; anchors.margins: 14; spacing: 10
                         Label { text: "// " + qsTr("MAILBOX"); color: theme.accent; font.bold: true; font.pixelSize: 12 }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.lineColor }
-                        Label { text: (win.menuIndex === 0 && !win.inMessageList ? "> " : "  ") + qsTr("Inbox"); color: win.menuIndex === 0 && !win.inMessageList ? theme.accent : theme.foreground; font.bold: true; font.pixelSize: 13 }
+                        ListView {
+                            id: accountsView; objectName: "accountsView"
+                            Layout.fillWidth: true; Layout.preferredHeight: Math.min(Math.max(backend.accounts.length * 40, contentHeight), 160)
+                            clip: true; spacing: 4; model: backend.accounts
+                            delegate: ItemDelegate {
+                                id: accountEntry
+                                required property int index
+                                required property var modelData
+                                objectName: "accountEntry"
+                                width: ListView.view.width; height: Math.max(36, accountLabel.implicitHeight + 12)
+                                enabled: !backend.busy
+                                onClicked: { win.inMessageList = false; win.menuIndex = index; backend.selectAccount(index) }
+                                background: Rectangle {
+                                    color: !win.inMessageList && win.menuIndex === accountEntry.index ? win.panelColor : "transparent"
+                                    border.color: !win.inMessageList && win.menuIndex === accountEntry.index ? theme.accent : win.lineColor
+                                    radius: Math.min(4, theme.radius)
+                                }
+                                contentItem: RowLayout {
+                                    spacing: 6
+                                    Label { text: accountEntry.index === backend.activeAccount ? "*" : " "; color: theme.accent; font.family: "monospace" }
+                                    Text {
+                                        id: accountLabel; objectName: "accountAddress"
+                                        Layout.fillWidth: true
+                                        text: accountEntry.modelData.address
+                                        textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                                        color: theme.foreground; font.family: "monospace"; font.pixelSize: 12
+                                    }
+                                }
+                            }
+                        }
+                        Label { visible: backend.accounts.length === 0; text: qsTr("No accounts"); opacity: 0.6; font.pixelSize: 12 }
+                        Label { text: (win.menuIndex === backend.accounts.length && !win.inMessageList ? "> " : "  ") + qsTr("Inbox"); color: win.menuIndex === backend.accounts.length && !win.inMessageList ? theme.accent : theme.foreground; font.bold: true; font.pixelSize: 13 }
                         Item { Layout.fillHeight: true }
                         Label { text: "// " + qsTr("ACTIONS"); color: theme.accent; font.bold: true; font.pixelSize: 12 }
-                        TerminalButton { Layout.fillWidth: true; text: qsTr("Connect"); selected: !win.inMessageList && win.menuIndex === 1; enabled: !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = 1; account.open() } }
-                        TerminalButton { Layout.fillWidth: true; text: qsTr("Refresh"); selected: !win.inMessageList && win.menuIndex === 2; enabled: backend.connected && !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = 2; backend.refresh() } }
-                        TerminalButton { Layout.fillWidth: true; text: qsTr("Compose"); selected: !win.inMessageList && win.menuIndex === 3; enabled: backend.connected && !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = 3; compose.open() } }
+                        TerminalButton { Layout.fillWidth: true; text: qsTr("Add account"); selected: !win.inMessageList && win.menuIndex === backend.accounts.length + 1; enabled: !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = backend.accounts.length + 1; account.open() } }
+                        TerminalButton { Layout.fillWidth: true; text: qsTr("Refresh"); selected: !win.inMessageList && win.menuIndex === backend.accounts.length + 2; enabled: backend.connected && !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = backend.accounts.length + 2; backend.refresh() } }
+                        TerminalButton { Layout.fillWidth: true; text: qsTr("Compose"); selected: !win.inMessageList && win.menuIndex === backend.accounts.length + 3; enabled: backend.connected && !backend.busy; onClicked: { win.inMessageList = false; win.menuIndex = backend.accounts.length + 3; compose.open() } }
                     }
                 }
                 Rectangle {
@@ -168,6 +225,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Label { text: "// " + qsTr("INBOX"); color: theme.accent; font.bold: true; font.pixelSize: 12 }
                             Item { Layout.fillWidth: true }
+                            TerminalButton { objectName: "markAllButton"; text: qsTr("Mark all read"); enabled: backend.connected && !backend.busy; onClicked: markAllDialog.open() }
                             Label { text: backend.connected ? String(backend.messages.length) : "--"; color: theme.foreground; opacity: 0.6 }
                         }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.lineColor }
@@ -234,23 +292,9 @@ ApplicationWindow {
         readonly property string smtpServer: provider === "mailru" ? "smtp.mail.ru" : provider === "gmail" ? "smtp.gmail.com" : smtp.text
         readonly property int smtpPortNumber: provider !== "manual" ? 465 : Number(smtpPort.text)
         onOpened: {
-            const saved = backend.accountDetails
-            if (saved.username) {
-                username.text = saved.username
-                if (saved.imapHost === "imap.mail.ru" && Number(saved.imapPort) === 993
-                        && saved.smtpHost === "smtp.mail.ru" && Number(saved.smtpPort) === 465)
-                    provider = "mailru"
-                else if (saved.imapHost === "imap.gmail.com" && Number(saved.imapPort) === 993
-                        && saved.smtpHost === "smtp.gmail.com" && Number(saved.smtpPort) === 465)
-                    provider = "gmail"
-                else provider = "manual"
-                imap.text = saved.imapHost
-                imapPort.text = String(saved.imapPort)
-                smtp.text = saved.smtpHost
-                smtpPort.text = String(saved.smtpPort)
-                password.text = ""
-                password.forceActiveFocus()
-            } else username.forceActiveFocus()
+            username.text = ""
+            password.text = ""
+            username.forceActiveFocus()
         }
         onAccepted: backend.connectAccount(username.text, password.text, imapServer, imapPortNumber, smtpServer, smtpPortNumber)
         background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
@@ -296,6 +340,42 @@ ApplicationWindow {
         }
     }
     Dialog {
+        id: deleteDialog; objectName: "deleteDialog"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
+        closePolicy: Popup.CloseOnEscape
+        property string messageUid: ""
+        property string messageSubject: ""
+        onOpened: deleteCancel.forceActiveFocus()
+        background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
+        ColumnLayout {
+            implicitWidth: Math.min(440, win.width - 100); spacing: 12
+            Label { text: qsTr("Move message to trash?"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
+            Label { Layout.fillWidth: true; Layout.preferredWidth: 1; text: deleteDialog.messageSubject; textFormat: Text.PlainText; wrapMode: Text.Wrap }
+            Label { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("The message will be moved to the server's trash."); textFormat: Text.PlainText; wrapMode: Text.Wrap }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                TerminalButton { id: deleteCancel; text: qsTr("Cancel"); onClicked: deleteDialog.close() }
+                TerminalButton { objectName: "confirmDelete"; text: qsTr("Move to trash"); enabled: backend.connected && !backend.busy; onClicked: { deleteDialog.close(); backend.deleteMessage(deleteDialog.messageUid) } }
+            }
+        }
+    }
+    Dialog {
+        id: markAllDialog; objectName: "markAllDialog"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
+        closePolicy: Popup.CloseOnEscape
+        onOpened: markAllCancel.forceActiveFocus()
+        background: Rectangle { color: theme.background; border.color: theme.accent; radius: theme.radius }
+        ColumnLayout {
+            implicitWidth: Math.min(440, win.width - 100); spacing: 12
+            Label { text: qsTr("Mark all as read?"); color: theme.accent; font.bold: true; font.pixelSize: 16 }
+            Label { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("All unread messages in this inbox will be marked as read on the server."); textFormat: Text.PlainText; wrapMode: Text.Wrap }
+            Label { Layout.fillWidth: true; Layout.preferredWidth: 1; text: backend.accountDetails.username || ""; textFormat: Text.PlainText; elide: Text.ElideRight }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                TerminalButton { id: markAllCancel; text: qsTr("Cancel"); onClicked: markAllDialog.close() }
+                TerminalButton { objectName: "confirmMarkAll"; text: qsTr("Mark all read"); enabled: backend.connected && !backend.busy; onClicked: { markAllDialog.close(); backend.markAllRead() } }
+            }
+        }
+    }
+    Dialog {
         id: compose; objectName: "compose"; anchors.centerIn: Overlay.overlay; modal: true; padding: 20
         closePolicy: Popup.NoAutoClose
         onOpened: recipient.forceActiveFocus()
@@ -321,9 +401,10 @@ ApplicationWindow {
     // While the window is active, verify the server and retry transient failures.
     Timer {
         interval: 60000; repeat: true
-        running: win.active && backend.hasAccount && (backend.connected || backend.retryable) && !account.opened && !compose.opened
+        running: win.active && backend.hasAccount && (backend.connected || backend.retryable) && !account.opened && !compose.opened && !deleteDialog.opened && !markAllDialog.opened
         onTriggered: if (!backend.busy) backend.refresh()
     }
+    Connections { target: backend; function onAccountsChanged() { if (backend.activeAccount >= 0) win.menuIndex = backend.activeAccount; else win.menuIndex = Math.min(win.menuIndex, backend.accounts.length + 3) } }
     Connections { target: backend; function onMessagesChanged() { win.syncMessages() } }
     Connections { target: backend; function onSent() { compose.close(); recipient.clear(); subject.clear(); draft.clear() } }
     Popup {
@@ -335,6 +416,8 @@ ApplicationWindow {
             Label { text: qsTr("Ctrl+O — connect account") }
             Label { text: qsTr("Ctrl+R — refresh inbox") }
             Label { text: qsTr("Ctrl+N — compose") }
+            Label { text: qsTr("Delete / Backspace — move message to trash") }
+            Label { text: qsTr("Ctrl+Shift+R — mark all as read") }
             Label { text: qsTr("F1 — show or hide shortcuts") }
             Label { text: qsTr("Ctrl+Q — quit") }
         }

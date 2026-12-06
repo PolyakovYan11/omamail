@@ -205,6 +205,53 @@ private slots:
         }
     }
 
+    void multipleAccountsAndLegacyMigration() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\nif [ \"$1\" = store ]; then cat > '" + path + "/secret'; else cat '" + path + "/secret'; fi\n"));
+        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\ncase \"$request\" in *bad-password*) printf '%s' '{\"ok\":false,\"error\":\"bad login\"}';; *) printf '%s' '{\"ok\":true,\"messages\":[]}';; esac\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const QJsonObject old{{"username", "first@example.test"}, {"password", "first-secret"}, {"imapHost", "imap.example.test"}, {"imapPort", 993}, {"smtpHost", "smtp.example.test"}, {"smtpPort", 465}};
+        QVERIFY(write(dir.path() + "/secret", QJsonDocument(old).toJson(QJsonDocument::Compact)));
+        {
+            Backend backend(nullptr, keyring, mail);
+            backend.restoreAccount();
+            QTRY_VERIFY(backend.connected());
+            QTRY_VERIFY(!backend.busy());
+            QCOMPARE(backend.accounts().size(), 1);
+            QCOMPARE(backend.activeAccount(), 0);
+            QCOMPARE(readCatalog(dir.path() + "/secret").value("version").toInt(), 2);
+            backend.connectAccount("second@example.test", "second-secret", "imap.example.test", 993, "smtp.example.test", 465);
+            QTRY_VERIFY(backend.connected());
+            QTRY_VERIFY(!backend.busy());
+            QCOMPARE(backend.accounts().size(), 2);
+            QCOMPARE(backend.activeAccount(), 1);
+            QVERIFY(!backend.accounts().first().toMap().contains("password"));
+            backend.selectAccount(0);
+            QTRY_VERIFY(backend.connected());
+            QTRY_VERIFY(!backend.busy());
+            QCOMPARE(backend.accountDetails().value("username").toString(), QString("first@example.test"));
+            QCOMPARE(readCatalog(dir.path() + "/secret").value("active").toInt(), 0);
+            backend.connectAccount("third@example.test", "bad-password", "imap.example.test", 993, "smtp.example.test", 465);
+            QTRY_VERIFY(!backend.busy());
+            QVERIFY(!backend.connected());
+            QCOMPARE(backend.accounts().size(), 2);
+            QCOMPARE(readCatalog(dir.path() + "/secret").value("accounts").toArray().size(), 2);
+        }
+        {
+            Backend restored(nullptr, keyring, mail);
+            restored.restoreAccount();
+            QTRY_VERIFY(restored.connected());
+            QTRY_VERIFY(!restored.busy());
+            QCOMPARE(restored.accounts().size(), 2);
+            QCOMPARE(restored.activeAccount(), 0);
+            QCOMPARE(restored.accounts().at(1).toMap().value("address").toString(), QString("second@example.test"));
+        }
+    }
+
     void reconnectsAfterConnectionReturns() {
         QTemporaryDir dir;
         const QByteArray path = dir.path().toUtf8();
@@ -477,9 +524,12 @@ private slots:
         for (int i = 0; i < 25; ++i)
             testMessages.append(QJsonObject{{"uid", QString::number(i + 1)}, {"from", "sender"}, {"subject", "Subject"}, {"date", "today"}, {"unread", i == 19}});
         const QByteArray payload = QJsonDocument(QJsonObject{{"ok", true}, {"body", "Message body"}, {"messages", testMessages}}).toJson(QJsonDocument::Compact);
-        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '" + payload + "'\n"));
+        const QByteArray requestsPath = dir.filePath("requests").toUtf8();
+        QVERIFY(write(mail, "#!/bin/sh\ncat >> '" + requestsPath + "'\nprintf '\\n' >> '" + requestsPath + "'\nprintf '%s' '" + payload + "'\n"));
         QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        if (qEnvironmentVariableIsSet("OMAMAIL_TEST_RUSSIAN"))
+            QVERIFY(write(dir.path() + "/language", "ru\n"));
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
@@ -492,12 +542,27 @@ private slots:
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
+        if (qEnvironmentVariableIsSet("OMAMAIL_TEST_SMALL")) window->resize(700, 480);
         QVERIFY(QTest::qWaitForWindowExposed(window));
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
         backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
         QTRY_VERIFY(backend.connected());
         QTRY_VERIFY(!backend.busy());
+        backend.connectAccount("second@example.test", "second-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        auto *accountsView = item(window->contentItem(), "accountsView");
+        QVERIFY(accountsView);
+        QTRY_COMPARE(accountsView->property("count").toInt(), 2);
+        QCOMPARE(backend.activeAccount(), 1);
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(window->property("menuIndex").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.activeAccount(), 0);
+        QCOMPARE(backend.accountDetails().value("username").toString(), QString("test@example.test"));
         auto *messages = item(window->contentItem(), "messages");
         QVERIFY(messages);
         QTest::keyClick(window, Qt::Key_Right);
@@ -525,6 +590,51 @@ private slots:
         dot = item(current, "unreadDot");
         QVERIFY(dot);
         QVERIFY(!dot->isVisible());
+        auto *deleteDialog = window->findChild<QObject *>("deleteDialog");
+        auto *markDialog = window->findChild<QObject *>("markAllDialog");
+        QVERIFY(deleteDialog && markDialog);
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_VERIFY(deleteDialog->property("opened").toBool());
+        if (const QString prefix = qEnvironmentVariable("OMAMAIL_TEST_DIALOG_PREFIX"); !prefix.isEmpty())
+            QVERIFY(window->grabWindow().save(prefix + "-delete.png"));
+        QCOMPARE(deleteDialog->property("messageUid").toString(), QString("20"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!deleteDialog->property("visible").toBool());
+        QCOMPARE(readSignal.count(), 1);
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTRY_VERIFY(deleteDialog->property("opened").toBool());
+        auto *deleteConfirm = deleteDialog->findChild<QObject *>("confirmDelete");
+        QVERIFY(deleteConfirm);
+        QVERIFY(QMetaObject::invokeMethod(deleteConfirm, "clicked"));
+        QTRY_COMPARE(readSignal.count(), 2);
+        QTRY_VERIFY(!backend.busy());
+        QTRY_VERIFY(backend.connected());
+        auto *markButton = item(window->contentItem(), "markAllButton");
+        QVERIFY(markButton);
+        QVERIFY(QMetaObject::invokeMethod(markButton, "clicked"));
+        QTRY_VERIFY(markDialog->property("opened").toBool());
+        if (const QString prefix = qEnvironmentVariable("OMAMAIL_TEST_DIALOG_PREFIX"); !prefix.isEmpty())
+            QVERIFY(window->grabWindow().save(prefix + "-mark.png"));
+        auto *markConfirm = markDialog->findChild<QObject *>("confirmMarkAll");
+        QVERIFY(markConfirm);
+        QVERIFY(QMetaObject::invokeMethod(markConfirm, "clicked"));
+        QTRY_COMPARE(readSignal.count(), 3);
+        QTRY_VERIFY(!backend.busy());
+        QFile requests(dir.filePath("requests"));
+        QVERIFY(requests.open(QIODevice::ReadOnly));
+        bool sentDelete = false, sentMarkAll = false, usedSecondAccount = false;
+        for (const auto &line : requests.readAll().split('\n')) {
+            const auto request = QJsonDocument::fromJson(line).object();
+            if (request.value("username").toString() == "second@example.test") usedSecondAccount = true;
+            if (request.value("action").toString() == "delete")
+                sentDelete = request.value("uid").toString() == "20" && request.value("username").toString() == "test@example.test";
+            if (request.value("action").toString() == "mark_all_read")
+                sentMarkAll = request.value("username").toString() == "test@example.test";
+        }
+        QVERIFY(usedSecondAccount);
+        QVERIFY(sentDelete);
+        QVERIFY(sentMarkAll);
+        QTRY_VERIFY(!markDialog->property("visible").toBool());
         QTest::keyClick(window, Qt::Key_Left);
         QVERIFY(!window->property("inMessageList").toBool());
         QTRY_VERIFY(!backend.busy());

@@ -4,32 +4,49 @@
 #include <QJsonObject>
 #include <QTimer>
 
+namespace {
+bool validAccount(const QVariantMap &account) {
+    const int imapPort = account.value("imapPort").toInt(), smtpPort = account.value("smtpPort").toInt();
+    return !account.value("username").toString().isEmpty() && !account.value("password").toString().isEmpty()
+        && !account.value("imapHost").toString().isEmpty() && !account.value("smtpHost").toString().isEmpty()
+        && imapPort >= 1 && imapPort <= 65535 && smtpPort >= 1 && smtpPort <= 65535;
+}
+bool sameAccount(const QVariantMap &a, const QVariantMap &b) {
+    return a.value("username").toString().compare(b.value("username").toString(), Qt::CaseInsensitive) == 0
+        && a.value("imapHost").toString().compare(b.value("imapHost").toString(), Qt::CaseInsensitive) == 0
+        && a.value("imapPort").toInt() == b.value("imapPort").toInt();
+}
+}
+
+
 Backend::Backend(QObject *parent, const QString &secretTool, const QString &python)
     : QObject(parent), m_secretTool(secretTool), m_python(python) {
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
             m_error = tr("Could not start Python 3"); m_connected = false;
-            m_pendingReconnect = false; emit changed();
+            m_pendingReconnect = false; m_mailLock.reset(); emit changed();
         }
     });
     connect(&m_process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this](int code, QProcess::ExitStatus status) {
         const auto result = QJsonDocument::fromJson(m_process.readAllStandardOutput()).object().toVariantMap();
         if (status != QProcess::NormalExit || code != 0 || !result.value("ok").toBool()) {
             const bool connectionError = result.value("connection_error").toBool() || status != QProcess::NormalExit;
-            if (m_action == "send") m_sendFailed = true;
-            if (!m_sendFailed || m_action == "send")
+            const bool mutation = m_action == "delete" || m_action == "mark_all_read";
+            if (m_action == "send" || mutation) m_preserveOperationError = true;
+            if (!m_preserveOperationError || m_action == "send" || mutation)
                 m_error = result.value("error", tr("Mail operation failed")).toString();
             if (m_action == "inbox" || connectionError) m_connected = false;
             m_retryable = connectionError;
             if (!connectionError) m_saveAfterLogin = false;
+            if (mutation) { m_pendingReconnect = true; emit messageRead(); }
         } else {
-            if (!m_sendFailed || m_action == "send") m_error.clear();
+            if (!m_preserveOperationError || m_action == "send") m_error.clear();
             if (m_action == "inbox") {
                 m_messages = result.value("messages").toList();
                 m_unreadOmitted = qMax(0, result.value("unreadOmitted").toInt());
                 emit messagesChanged();
                 m_connected = !m_networkDown; m_retryable = m_networkDown;
-                if (m_saveAfterLogin) { m_saveAfterLogin = false; storeAccount(); }
+                if (m_saveAfterLogin) { m_saveAfterLogin = false; rememberAccount(); storeAccount(); }
             } else if (m_action == "read") {
                 m_body = result.value("body").toString();
                 for (auto &entry : m_messages) {
@@ -43,13 +60,24 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
                 emit messagesChanged();
                 emit messageRead();
             }
-            else if (m_action == "send") { m_sendFailed = false; emit sent(); }
+            else if (m_action == "send") { m_preserveOperationError = false; emit sent(); }
+            else if (m_action == "delete" || m_action == "mark_all_read") {
+                m_preserveOperationError = false;
+                if (m_action == "delete") m_body.clear();
+                m_pendingReconnect = true;
+                emit messageRead();
+            }
         }
         emit changed();
         QTimer::singleShot(0, this, &Backend::runPendingReconnect);
+        m_mailLock.reset();
     });
     connect(&m_secret, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) secretFailure();
+        if (error == QProcess::FailedToStart) {
+            if (m_secretAction == "lookup") m_storeWritable = false;
+            m_secretLock.reset();
+            secretFailure();
+        }
     });
     connect(&m_secret, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this](int code, QProcess::ExitStatus status) {
         const QByteArray output = m_secret.readAllStandardOutput();
@@ -59,18 +87,32 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
             if (ok) {
                 const auto doc = QJsonDocument::fromJson(output);
                 const QVariantMap saved = doc.object().toVariantMap();
-                const int imapPort = saved.value("imapPort").toInt(), smtpPort = saved.value("smtpPort").toInt();
-                if (!doc.isObject() || saved.value("username").toString().isEmpty() || saved.value("password").toString().isEmpty()
-                    || saved.value("imapHost").toString().isEmpty() || saved.value("smtpHost").toString().isEmpty()
-                    || imapPort < 1 || imapPort > 65535 || smtpPort < 1 || smtpPort > 65535) {
+                QVariantList loaded;
+                int active = 0;
+                bool valid = doc.isObject();
+                bool legacy = !saved.contains("version");
+                if (legacy) loaded.append(saved);
+                else {
+                    valid = valid && saved.value("version").toInt() == 2;
+                    loaded = saved.value("accounts").toList();
+                    active = saved.value("active").toInt();
+                }
+                valid = valid && !loaded.isEmpty() && loaded.size() <= 16 && active >= 0 && active < loaded.size();
+                for (const auto &entry : loaded) valid = valid && validAccount(entry.toMap());
+                if (!valid) {
+                    m_storeWritable = false;
                     m_error = tr("Saved account is invalid. Connect the account again.");
                 } else {
-                    m_account = saved;
-                    // A restored account is already stored; only new logins replace it.
-                    m_saveAfterLogin = false;
+                    m_accounts = loaded;
+                    m_activeAccount = active;
+                    m_account = m_accounts.at(active).toMap();
+                    emit accountsChanged();
+                    // Migrate the original single-account format after a successful login.
+                    m_saveAfterLogin = legacy;
                     refresh();
                 }
             } else if (!error.isEmpty() || status != QProcess::NormalExit) {
+                m_storeWritable = false;
                 secretFailure();
             }
         } else if (!ok) {
@@ -80,6 +122,7 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
         }
         emit changed();
         QTimer::singleShot(0, this, &Backend::runPendingReconnect);
+        m_secretLock.reset();
     });
 }
 QVariantMap Backend::accountDetails() const {
@@ -93,10 +136,28 @@ void Backend::restoreAccount() {
     m_secret.start(m_secretTool, {"lookup", "application", "omamail", "profile", "default"});
     emit changed();
 }
+void Backend::rememberAccount() {
+    int found = -1;
+    for (int i = 0; i < m_accounts.size(); ++i)
+        if (sameAccount(m_accounts.at(i).toMap(), m_account)) { found = i; break; }
+    if (found < 0 && m_accounts.size() < 16) { m_accounts.append(m_account); found = m_accounts.size() - 1; }
+    else if (found >= 0) m_accounts[found] = m_account;
+    m_activeAccount = found;
+    emit accountsChanged();
+}
+QVariantList Backend::accounts() const {
+    QVariantList publicAccounts;
+    for (const auto &entry : m_accounts)
+        publicAccounts.append(QVariantMap{{"address", entry.toMap().value("username")}});
+    return publicAccounts;
+}
 void Backend::storeAccount() {
     m_secretAction = "store";
+    if (!m_storeWritable || m_activeAccount < 0) { secretFailure(); return; }
+    m_secretLock = std::make_unique<QEventLoopLocker>();
     m_secret.start(m_secretTool, {"store", "--label=OmaMail account", "application", "omamail", "profile", "default"});
-    m_secret.write(QJsonDocument(QJsonObject::fromVariantMap(m_account)).toJson(QJsonDocument::Compact));
+    const QVariantMap profile{{"version", 2}, {"active", m_activeAccount}, {"accounts", m_accounts}};
+    m_secret.write(QJsonDocument(QJsonObject::fromVariantMap(profile)).toJson(QJsonDocument::Compact));
     m_secret.closeWriteChannel();
 }
 void Backend::secretFailure() {
@@ -105,9 +166,28 @@ void Backend::secretFailure() {
         : tr("Could not access the system keyring. Connect the account again.");
     emit changed();
 }
+void Backend::selectAccount(int index) {
+    if (busy() || index < 0 || index >= m_accounts.size() || index == m_activeAccount) return;
+    m_activeAccount = index;
+    m_account = m_accounts.at(index).toMap();
+    m_connected = false; m_retryable = false; m_pendingReconnect = false; m_preserveOperationError = false;
+    m_messages.clear(); m_unreadOmitted = 0; m_body.clear(); m_error.clear();
+    m_saveAfterLogin = true;
+    emit accountsChanged();
+    emit messagesChanged();
+    refresh();
+}
 void Backend::connectAccount(const QString &user, const QString &password, const QString &imap, int imapPort, const QString &smtp, int smtpPort) {
     if (busy()) return;
-    m_connected = false; m_retryable = false; m_pendingReconnect = false; m_sendFailed = false; m_messages.clear(); m_unreadOmitted = 0; m_body.clear();
+    if (m_accounts.size() >= 16) {
+        const QVariantMap candidate{{"username", user}, {"imapHost", imap}, {"imapPort", imapPort}};
+        bool exists = false;
+        for (const auto &entry : m_accounts) if (sameAccount(entry.toMap(), candidate)) exists = true;
+        if (!exists) { m_error = tr("A maximum of 16 accounts can be saved."); emit changed(); return; }
+    }
+    m_activeAccount = -1;
+    emit accountsChanged();
+    m_connected = false; m_retryable = false; m_pendingReconnect = false; m_preserveOperationError = false; m_messages.clear(); m_unreadOmitted = 0; m_body.clear();
     emit messagesChanged();
     m_account = {{"username", user}, {"password", password}, {"imapHost", imap}, {"imapPort", imapPort}, {"smtpHost", smtp}, {"smtpPort", smtpPort}};
     m_saveAfterLogin = true;
@@ -134,6 +214,8 @@ void Backend::runPendingReconnect() {
     refresh();
 }
 void Backend::read(const QString &uid) { m_body.clear(); run("read", {{"uid", uid}}); }
+void Backend::deleteMessage(const QString &uid) { run("delete", {{"uid", uid}}); }
+void Backend::markAllRead() { run("mark_all_read"); }
 void Backend::send(const QString &to, const QString &subject, const QString &body) { run("send", {{"to", to}, {"subject", subject}, {"body", body}}); }
 void Backend::run(const QString &action, const QVariantMap &extra) {
     if (busy() || m_account.isEmpty()) return;
@@ -143,8 +225,10 @@ void Backend::run(const QString &action, const QVariantMap &extra) {
     for (auto it = extra.cbegin(); it != extra.cend(); ++it) request.insert(it.key(), it.value());
     request.insert("action", action); m_action = action;
     if (action == "read") m_readUid = extra.value("uid").toString();
-    if (action == "send") m_sendFailed = false;
-    if (!m_sendFailed) m_error.clear();
+    if (action == "send" || action == "delete" || action == "mark_all_read") m_preserveOperationError = false;
+    if (!m_preserveOperationError) m_error.clear();
+    if (action == "send" || action == "delete" || action == "mark_all_read")
+        m_mailLock = std::make_unique<QEventLoopLocker>();
     m_process.start(m_python, {"-c", QString::fromUtf8(script.readAll())});
     m_process.write(QJsonDocument(QJsonObject::fromVariantMap(request)).toJson(QJsonDocument::Compact));
     m_process.closeWriteChannel(); emit changed();

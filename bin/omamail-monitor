@@ -7,6 +7,7 @@ import ssl
 import subprocess
 import sys
 import time
+import threading
 
 
 class AuthenticationError(Exception):
@@ -20,25 +21,38 @@ def emit(status, unread=None):
     print(json.dumps(value, separators=(',', ':')), flush=True)
 
 
-def load_account():
+def load_accounts():
     result = subprocess.run(['secret-tool', 'lookup', 'application', 'omamail', 'profile', 'default'],
                             capture_output=True, timeout=30, check=False)
     if result.returncode:
         if result.stderr:
             raise RuntimeError('Keyring unavailable')
         return None
-    if len(result.stdout) > 16384:
+    if len(result.stdout) > 131072:
         raise ValueError('Invalid account')
-    account = json.loads(result.stdout)
-    if not isinstance(account, dict):
+    profile = json.loads(result.stdout)
+    if not isinstance(profile, dict):
         raise ValueError('Invalid account')
-    host, user, password, port = (account.get('imapHost'), account.get('username'),
-                                  account.get('password'), account.get('imapPort'))
-    if not all(isinstance(s, str) and 0 < len(s) <= 1024 for s in (host, user, password)):
+    if 'version' not in profile:
+        entries = [profile]
+    elif profile.get('version') == 2 and isinstance(profile.get('accounts'), list):
+        entries = profile['accounts']
+    else:
         raise ValueError('Invalid account')
-    if type(port) is not int or not 1 <= port <= 65535:
+    if not 1 <= len(entries) <= 16:
         raise ValueError('Invalid account')
-    return host, user, password, port
+    accounts = []
+    for account in entries:
+        if not isinstance(account, dict):
+            raise ValueError('Invalid account')
+        host, user, password, port = (account.get('imapHost'), account.get('username'),
+                                      account.get('password'), account.get('imapPort'))
+        if not all(isinstance(s, str) and 0 < len(s) <= 1024 for s in (host, user, password)):
+            raise ValueError('Invalid account')
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError('Invalid account')
+        accounts.append((host, user, password, port))
+    return accounts
 
 
 def unread_count(client):
@@ -51,7 +65,7 @@ def unread_count(client):
     return int(match.group(1))
 
 
-def watch(account):
+def watch(account, report=emit):
     host, user, password, port = account
     with imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=20) as client:
         try:
@@ -64,7 +78,7 @@ def watch(account):
         if status != 'OK':
             raise RuntimeError('Unable to open inbox')
         while True:
-            emit('online', unread_count(client))
+            report('online', unread_count(client))
             if 'IDLE' in client.capabilities and hasattr(client, 'idle'):
                 with client.idle(duration=25 * 60) as idler:
                     for kind, _ in idler:
@@ -75,18 +89,46 @@ def watch(account):
                 time.sleep(120)
 
 
+def monitor_accounts(accounts):
+    lock = threading.Lock()
+    states = [{'status': 'starting', 'unread': 0} for _ in accounts]
+
+    def report(index, status, unread=None):
+        with lock:
+            states[index] = {'status': status, 'unread': unread or 0}
+            online = [state for state in states if state['status'] == 'online']
+            errors = [state for state in states if state['status'] in ('error', 'auth_error')]
+            if online:
+                emit('partial' if errors else 'online', sum(state['unread'] for state in online))
+            elif len(errors) == len(states):
+                emit('error' if any(state['status'] == 'error' for state in errors) else 'auth_error')
+
+    def worker(index, account):
+        while True:
+            try:
+                watch(account, lambda status, unread=None: report(index, status, unread))
+            except AuthenticationError:
+                report(index, 'auth_error')
+                return
+            except (OSError, ValueError, RuntimeError, imaplib.IMAP4.error, subprocess.SubprocessError):
+                report(index, 'error')
+                time.sleep(60)
+
+    threads = [threading.Thread(target=worker, args=(i, account), daemon=True) for i, account in enumerate(accounts)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join()
+
+
 def main():
     while True:
         try:
-            account = load_account()
-            if account is None:
+            accounts = load_accounts()
+            if accounts is None:
                 emit('no_account')
                 return
-            watch(account)
-        except AuthenticationError:
-            emit('auth_error')
+            monitor_accounts(accounts)
             return
-        except (OSError, ValueError, RuntimeError, imaplib.IMAP4.error, subprocess.SubprocessError):
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             emit('error')
             time.sleep(60)
 

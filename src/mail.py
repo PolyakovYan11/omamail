@@ -9,6 +9,30 @@ def decoded(value):
     except Exception:
         return str(value or '')
 
+def find_trash(client):
+    status, folders = client.list()
+    if status != 'OK' or not folders:
+        raise RuntimeError('Could not find the server trash folder')
+    # Keep the server's quoted/encoded mailbox name intact for the IMAP command.
+    pattern = re.compile(rb'^\(([^)]*)\)\s+(?:"(?:[^"\\]|\\.)*"|NIL)\s+("(?:[^"\\]|\\.)*"|[^\s]+)$', re.IGNORECASE)
+    for entry in folders:
+        if not isinstance(entry, bytes) or len(entry) > 2048:
+            continue
+        match = pattern.match(entry)
+        flags = {flag.lower() for flag in match.group(1).split()} if match else set()
+        if match and b'\\trash' in flags and b'\\noselect' not in flags:
+            target = match.group(2)
+            if target.lower() not in (b'inbox', b'"inbox"'):
+                return target
+    raise RuntimeError('The server did not identify a trash folder')
+
+
+def require_ok(result, message):
+    if result[0] != 'OK':
+        raise RuntimeError(message)
+    return result[1]
+
+
 def main(req):
     sslctx = ssl.create_default_context()
     if req['action'] == 'inbox':
@@ -67,6 +91,37 @@ def main(req):
             part = msg.get_body(preferencelist=('plain',)) if msg.is_multipart() else msg
             body = part.get_content() if part and part.get_content_type() == 'text/plain' else '[No plain text body]'
             return {'body': str(body)[:500000]}
+    if req['action'] == 'delete':
+        uid = req.get('uid', '')
+        if not isinstance(uid, str) or not uid.isascii() or not uid.isdigit():
+            raise ValueError('Invalid message ID')
+        with imaplib.IMAP4_SSL(req['imapHost'], int(req['imapPort']), ssl_context=sslctx, timeout=20) as client:
+            client.login(req['username'], req['password'])
+            trash = find_trash(client)
+            require_ok(client.select('INBOX', readonly=False), 'Could not open inbox')
+            data = require_ok(client.uid('fetch', uid, '(UID)'), 'Could not find message')
+            if not data or not any(isinstance(item, bytes) and re.search(rb'\bUID\s+' + uid.encode() + rb'\b', item) for item in data):
+                raise RuntimeError('Message is no longer in the inbox')
+            if 'MOVE' in client.capabilities:
+                require_ok(client.uid('move', uid, trash), 'Could not move message to trash')
+            elif 'UIDPLUS' in client.capabilities:
+                require_ok(client.uid('copy', uid, trash), 'Could not copy message to trash')
+                require_ok(client.uid('store', uid, '+FLAGS.SILENT', r'(\Deleted)'), 'Copied to trash but could not remove from inbox')
+                require_ok(client.uid('expunge', uid), 'Copied to trash but could not finish removing from inbox')
+            else:
+                raise RuntimeError('Server cannot safely move messages to trash')
+            return {'deleted': True}
+    if req['action'] == 'mark_all_read':
+        with imaplib.IMAP4_SSL(req['imapHost'], int(req['imapPort']), ssl_context=sslctx, timeout=20) as client:
+            client.login(req['username'], req['password'])
+            require_ok(client.select('INBOX', readonly=False), 'Could not open inbox')
+            data = require_ok(client.uid('search', None, 'UNSEEN'), 'Could not find unread messages')
+            ids = data[0].split() if data and data[0] else []
+            if any(not uid.isdigit() for uid in ids):
+                raise RuntimeError('Invalid IMAP message ID')
+            for offset in range(0, len(ids), 200):
+                require_ok(client.uid('store', b','.join(ids[offset:offset + 200]), '+FLAGS.SILENT', r'(\Seen)'), 'Could not mark every message as read; some may have changed')
+            return {'marked': len(ids)}
     if req['action'] == 'send':
         msg = EmailMessage()
         msg['From'] = req['username']; msg['To'] = req['to']; msg['Subject'] = req['subject']

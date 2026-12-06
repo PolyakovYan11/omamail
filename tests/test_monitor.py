@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import unittest
+import threading
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -45,10 +46,34 @@ class MonitorTest(unittest.TestCase):
             monitor.watch(('imap.example.test', 'user', 'secret', 993))
 
     @patch.object(monitor.subprocess, 'run')
+    def test_loads_legacy_and_multiple_profiles(self, run):
+        first = {'imapHost':'imap.example.test', 'username':'one', 'password':'secret', 'imapPort':993}
+        second = {'imapHost':'imap.example.test', 'username':'two', 'password':'secret2', 'imapPort':993}
+        run.return_value.returncode = 0
+        run.return_value.stdout = json.dumps(first).encode()
+        self.assertEqual(len(monitor.load_accounts()), 1)
+        run.return_value.stdout = json.dumps({'version':2, 'active':0, 'accounts':[first, second]}).encode()
+        self.assertEqual([x[1] for x in monitor.load_accounts()], ['one', 'two'])
+
+    def test_unread_counts_are_combined(self):
+        barrier = threading.Barrier(2)
+        def fake_watch(account, report):
+            report('online', 2 if account[1] == 'one' else 3)
+            barrier.wait(timeout=2)
+            raise monitor.AuthenticationError()
+        output = io.StringIO()
+        with patch.object(monitor, 'watch', side_effect=fake_watch), redirect_stdout(output):
+            monitor.monitor_accounts([('host','one','secret',993), ('host','two','secret2',993)])
+        events = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertTrue(any(event.get('unread') == 5 for event in events))
+        self.assertEqual(events[-1]['status'], 'auth_error')
+        self.assertNotIn('secret', output.getvalue())
+
+    @patch.object(monitor.subprocess, 'run')
     def test_missing_account_does_not_connect(self, run):
         run.return_value.returncode = 1
         run.return_value.stderr = b''
-        self.assertIsNone(monitor.load_account())
+        self.assertIsNone(monitor.load_accounts())
 
 if __name__ == '__main__':
     unittest.main()

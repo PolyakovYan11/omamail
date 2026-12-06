@@ -51,6 +51,67 @@ class MailTest(unittest.TestCase):
         self.assertEqual(client.uid.call_args.args[2], '(BODY[])')
         self.assertEqual(result['body'], 'hello')
 
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_move_selected_message_to_server_trash(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.list.return_value = ('OK', [b'(\\Trash) "/" "[Gmail]/Trash"'])
+        client.select.return_value = ('OK', [b'10'])
+        client.capabilities = ('MOVE', 'UIDPLUS')
+        client.uid.side_effect = [('OK', [b'1 (UID 42)']), ('OK', [b'moved'])]
+        self.assertTrue(mail.main({**self.req, 'action':'delete', 'uid':'42'})['deleted'])
+        client.uid.assert_any_call('move', '42', b'"[Gmail]/Trash"')
+        self.assertFalse(any(c.args[0] == 'expunge' for c in client.uid.call_args_list))
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_uidplus_fallback_expunge_is_limited_to_selected_uid(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.list.return_value = ('OK', [b'(\\Trash) "/" Trash'])
+        client.select.return_value = ('OK', [b'10'])
+        client.capabilities = ('UIDPLUS',)
+        client.uid.side_effect = [('OK', [b'1 (UID 42)'])] + [('OK', [b'ok'])] * 3
+        self.assertTrue(mail.main({**self.req, 'action':'delete', 'uid':'42'})['deleted'])
+        client.uid.assert_any_call('copy', '42', b'Trash')
+        client.uid.assert_any_call('store', '42', '+FLAGS.SILENT', r'(\Deleted)')
+        client.uid.assert_any_call('expunge', '42')
+        self.assertEqual([call.args[0] for call in client.uid.call_args_list], ['fetch', 'copy', 'store', 'expunge'])
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_no_trash_or_safe_move_does_not_mutate(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.list.return_value = ('OK', [b'(\\Inbox) "/" INBOX'])
+        with self.assertRaises(RuntimeError):
+            mail.main({**self.req, 'action':'delete', 'uid':'42'})
+        client.uid.assert_not_called()
+        client.list.return_value = ('OK', [b'(\\Trash) "/" Trash'])
+        client.select.return_value = ('OK', [b'10'])
+        client.uid.return_value = ('OK', [b'1 (UID 42)'])
+        client.capabilities = ()
+        with self.assertRaises(RuntimeError):
+            mail.main({**self.req, 'action':'delete', 'uid':'42'})
+        self.assertTrue(all(call.args[0] == 'fetch' for call in client.uid.call_args_list))
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_mark_all_reads_every_unseen_uid_on_server(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'300'])
+        ids = b' '.join(str(i).encode() for i in range(1, 252))
+        client.uid.side_effect = [('OK', [ids]), ('OK', [b'ok']), ('OK', [b'ok'])]
+        result = mail.main({**self.req, 'action':'mark_all_read'})
+        self.assertEqual(result['marked'], 251)
+        stores = [call for call in client.uid.call_args_list if call.args[0] == 'store']
+        self.assertEqual(len(stores), 2)
+        self.assertEqual(sum(len(call.args[1].split(b',')) for call in stores), 251)
+        self.assertTrue(all(call.args[2:] == ('+FLAGS.SILENT', r'(\Seen)') for call in stores))
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_partial_mark_failure_is_reported(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'300'])
+        ids = b' '.join(str(i).encode() for i in range(1, 252))
+        client.uid.side_effect = [('OK', [ids]), ('OK', [b'ok']), ('NO', [b'failed'])]
+        with self.assertRaisesRegex(RuntimeError, 'some may have changed'):
+            mail.main({**self.req, 'action':'mark_all_read'})
+
     @patch.object(mail.smtplib, 'SMTP')
     def test_send_requires_starttls_before_login(self, factory):
         client = factory.return_value

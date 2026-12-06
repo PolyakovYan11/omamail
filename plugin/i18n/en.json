@@ -10,5 +10,6 @@
   "background": "Checks your saved inbox in the background.",
   "disable": "Turn off checking",
   "enable": "Turn on checking",
-  "authError": "Sign-in failed. Check your password in OmaMail."
+  "authError": "Sign-in failed. Check your password in OmaMail.",
+  "partial": "Some accounts could not be checked."
 }

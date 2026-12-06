@@ -44,5 +44,16 @@
   "Arrow keys navigate  |  Enter select  |  F1 help  |  Ctrl+Q quit": "Стрелки выбор  |  Enter открыть  |  F1 помощь  |  Ctrl+Q выход",
   "Arrow keys — navigate; Enter — select": "Стрелки — перемещение; Enter — выбор",
   "Check connection": "Проверить соединение",
-  "More unread messages are not shown.": "Не все непрочитанные письма показаны."
+  "More unread messages are not shown.": "Не все непрочитанные письма показаны.",
+  "Add account": "Добавить почту",
+  "No accounts": "Нет аккаунтов",
+  "A maximum of 16 accounts can be saved.": "Можно сохранить не более 16 аккаунтов.",
+  "Mark all read": "Прочитать все",
+  "Move message to trash?": "Переместить письмо в корзину?",
+  "The message will be moved to the server's trash.": "Письмо будет перемещено в корзину на сервере.",
+  "Move to trash": "В корзину",
+  "Mark all as read?": "Отметить все прочитанными?",
+  "All unread messages in this inbox will be marked as read on the server.": "Все непрочитанные входящие этого ящика будут отмечены прочитанными на сервере.",
+  "Delete / Backspace — move message to trash": "Delete / Backspace — переместить письмо в корзину",
+  "Ctrl+Shift+R — mark all as read": "Ctrl+Shift+R — отметить все прочитанными"
 }

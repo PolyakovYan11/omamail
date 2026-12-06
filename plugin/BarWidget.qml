@@ -41,10 +41,10 @@ BarWidget {
     if (line.length > 200) return
     try {
       var parsed = JSON.parse(line)
-      if (["online", "error", "auth_error", "no_account"].indexOf(parsed.status) < 0) return
-      if (parsed.status === "online" && (typeof parsed.unread !== "number" || !Number.isInteger(parsed.unread) || parsed.unread < 0 || parsed.unread > 9999999999)) return
+      if (["online", "partial", "error", "auth_error", "no_account"].indexOf(parsed.status) < 0) return
+      if ((parsed.status === "online" || parsed.status === "partial") && (typeof parsed.unread !== "number" || !Number.isInteger(parsed.unread) || parsed.unread < 0 || parsed.unread > 9999999999)) return
       monitorStatus = parsed.status
-      hasUnread = parsed.status === "online" && parsed.unread > 0
+      hasUnread = (parsed.status === "online" || parsed.status === "partial") && parsed.unread > 0
     } catch (e) { /* Ignore malformed output from the helper. */ }
   }
   onMonitoringEnabledChanged: {
@@ -78,7 +78,7 @@ BarWidget {
   WidgetButton {
     id: button; anchors.fill: parent; bar: root.bar
     text: "󰇮"
-    tooltipText: root.monitorStatus === "auth_error" ? strings.t("authError") : root.monitorStatus === "error" ? strings.t("error") : (root.hasUnread ? strings.t("unread") : strings.t("open"))
+    tooltipText: root.monitorStatus === "partial" ? strings.t("partial") : root.monitorStatus === "auth_error" ? strings.t("authError") : root.monitorStatus === "error" ? strings.t("error") : (root.hasUnread ? strings.t("unread") : strings.t("open"))
     onPressed: function(mouseButton) { root.toggle() }
     Rectangle {
       visible: root.hasUnread
@@ -101,7 +101,7 @@ BarWidget {
       Text { text: ">_ OMAMAIL"; textFormat: Text.PlainText; color: Commons.Color.popups.text; font.family: Style.font.family; font.pixelSize: Style.font.subtitle; font.bold: true }
       Text {
         width: parent.width; textFormat: Text.PlainText
-        text: !root.monitoringEnabled ? strings.t("disabled") : root.monitorStatus === "auth_error" ? strings.t("authError") : root.monitorStatus === "error" ? strings.t("error") : root.monitorStatus === "no_account" ? strings.t("noAccount") : root.hasUnread ? strings.t("unread") : root.monitorStatus === "online" ? strings.t("noUnread") : strings.t("checking")
+        text: !root.monitoringEnabled ? strings.t("disabled") : root.monitorStatus === "partial" ? strings.t("partial") : root.monitorStatus === "auth_error" ? strings.t("authError") : root.monitorStatus === "error" ? strings.t("error") : root.monitorStatus === "no_account" ? strings.t("noAccount") : root.hasUnread ? strings.t("unread") : root.monitorStatus === "online" ? strings.t("noUnread") : strings.t("checking")
         color: Commons.Color.popups.text; font.family: Style.font.family; font.pixelSize: Style.font.body; wrapMode: Text.Wrap
       }
       Text { width: parent.width; text: strings.t("background"); textFormat: Text.PlainText; color: Commons.Color.popups.text; font.family: Style.font.family; font.pixelSize: Style.font.body; wrapMode: Text.Wrap }

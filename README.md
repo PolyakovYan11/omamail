@@ -1,26 +1,88 @@
 # OmaMail
 
-A keyboard-oriented mail client and Omarchy shell launcher using the current Omarchy theme.
+![OmaMail with sample messages](docs/screenshot.png)
 
-## Current capabilities
+A keyboard-oriented desktop mail client and bar widget for Omarchy. OmaMail follows the current Omarchy theme and supports multiple IMAP/SMTP accounts.
 
-Choose the Mail.ru or Gmail preset for automatic server configuration and a link to create an app password, or connect another provider with an IMAP-over-TLS server (usually port 993) and an SMTP server using implicit TLS (port 465) or STARTTLS (other ports, usually 587). Read the latest 50 messages plus up to 200 additional unread inbox messages as plain text and send a plain-text message. After a successful connection each account and password are stored in the system Secret Service keyring and restored on the next launch. If the keyring is unavailable, the application reports the error and the account remains available only for the current session. Gmail requires a Google app password and 2-Step Verification; some accounts cannot create app passwords. Providers may require an app password. OAuth, HTML, attachments, other folders, background synchronization and unread counts are not implemented. Sending does not save a copy to Sent. Opening a message marks it as read on the server. You can move a selected message to the server trash or mark all unread inbox messages as read for the active account. Both actions ask for confirmation.
+[Русская версия](README.ru.md)
 
-Unread messages have a red dot in the list, and the bar widget shows a red dot while any saved inbox has unread messages. It connects to each saved IMAP server in the background using IDLE when available, and otherwise checks every two minutes. Use the widget popup to turn checking off or back on. Connection errors appear in its tooltip. Checking resumes when NetworkManager reports connectivity, with retries every minute after errors. The application also checks while its window is active and retries transient failures; click the connection status to reconnect manually.
+## What it does
 
-## Build and test
+- Connect up to 16 accounts, with presets for Mail.ru and Gmail and manual IMAP/SMTP settings.
+- Read plain-text mail, send messages, move a selected message to the server's trash, and mark all unread messages in the current inbox as read.
+- Switch accounts from the sidebar. The bar widget shows a dot when any saved inbox has unread messages.
+- Store account credentials in the system Secret Service keyring and reconnect after a network interruption.
 
-Requires Qt 6, CMake, a C++ compiler, Python 3 and `secret-tool` (libsecret). Run `bin/test`, then `cmake --install build --prefix ~/.local`. The shell plugin is in `plugin/`.
+OmaMail is an early release. It loads the newest 50 messages plus up to 200 additional unread messages from each inbox; it warns if more unread messages are omitted. The reader supports plain text and messages up to 2 MB. HTML rendering, attachments, OAuth, other mail folders and saving sent messages to the Sent folder are not implemented. Opening a message marks it as read on the server. Trash and mark-all actions ask for confirmation and change the server mailbox.
+
+The bar widget checks saved accounts in the background. It uses IMAP IDLE when both the server and Python support it, and otherwise checks every two minutes. You can turn checking off in the widget's menu. Connection problems appear in its tooltip.
+
+## Install on Omarchy / Arch Linux
+
+OmaMail is currently installed from source; it is not an official Omarchy package. The commands below install it for the current user.
+
+1. Install the build and runtime dependencies:
+
+   ```bash
+   sudo pacman -S --needed base-devel cmake git python libsecret qt6-base qt6-declarative qt6-svg qt6-wayland
+   ```
+
+2. Clone, build, test and install the app:
+
+   ```bash
+   git clone https://github.com/PolyakovYan11/omamail.git
+   cd omamail
+   bin/test
+   cmake --install build --prefix "$HOME/.local"
+   ```
+
+   Open **OmaMail** from the app launcher, or run `omamail`. The Omarchy session must have `~/.local/bin` in `PATH`, as it normally does.
+
+3. To add the optional bar widget, run from the cloned repository:
+
+   ```bash
+   install -d "$HOME/.config/omarchy/plugins/local.omamail/i18n"
+   install -m 644 plugin/manifest.json plugin/BarWidget.qml "$HOME/.config/omarchy/plugins/local.omamail/"
+   install -m 644 plugin/i18n/*.json "$HOME/.config/omarchy/plugins/local.omamail/i18n/"
+   omarchy plugin validate "$HOME/.config/omarchy/plugins/local.omamail"
+   omarchy bar put local.omamail --section right
+   omarchy restart shell
+   ```
+
+   Restarting the shell briefly reloads the bar and other Omarchy shell components. The app can be used without the widget.
+
+4. Optionally add a shortcut in `~/.config/hypr/bindings.lua` after checking that the combination is free with `omarchy menu keybindings --print`:
+
+   ```lua
+   o.bind("SUPER + CTRL + M", "OmaMail", { launch = "omamail", focus = "^omamail$" })
+   ```
+
+   Run `hyprctl reload` and `hyprctl configerrors` after editing. Choose another combination if it is already in use.
+
+## Connect an account
+
+Choose **Add account**, select a provider and enter the full email address and app password. The Mail.ru and Gmail presets include links to create app passwords. Google requires 2-Step Verification and may not offer app passwords for some work, school or Advanced Protection accounts; OmaMail does not currently support Google OAuth. For another provider, enter its IMAP-over-TLS and SMTP TLS settings.
+
+Credentials and account configuration are saved together in the system keyring, not in this repository or a plain-text settings file. If the keyring is unavailable, the app reports the error and the account is available only for the current session.
+
+## Keyboard shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| Super+Ctrl+M | Open or focus OmaMail |
 | Arrow keys, Enter | Navigate menus; Enter or Right opens a message, Up/Down scroll it, Left returns |
 | Tab or Ctrl+Up/Down | Move between fields and buttons while composing |
-| Ctrl+O | Connect an account |
-| Ctrl+R | Refresh the inbox |
+| Ctrl+O | Add an account |
+| Ctrl+R | Refresh the current inbox |
 | Ctrl+N | Compose a message |
 | Delete / Backspace | Move the selected message to trash |
 | Ctrl+Shift+R | Mark all unread messages in the current inbox as read |
 | F1 | Show shortcuts |
 | Ctrl+Q | Quit |
+
+## Development
+
+Run `bin/test` to build and execute the Qt and Python tests offscreen. The tests use fake accounts and mail servers. No real messages are modified by the test suite.
+
+## License
+
+[MIT](LICENSE). The app includes starter files from the Omarchy app templates, also under the MIT license.

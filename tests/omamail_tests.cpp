@@ -521,9 +521,11 @@ private slots:
         const QString mail = dir.path() + "/mail";
         QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\nexit 0\n"));
         QJsonArray testMessages;
+        const QStringList senders{"Maya Rivera", "Studio Notes", "Open Source Weekly", "Alex Morgan", "Project Team"};
+        const QStringList subjects{"A note for the team", "Ideas for next week", "Your weekly digest", "Coffee tomorrow?", "Project update"};
         for (int i = 0; i < 25; ++i)
-            testMessages.append(QJsonObject{{"uid", QString::number(i + 1)}, {"from", "sender"}, {"subject", "Subject"}, {"date", "today"}, {"unread", i == 19}});
-        const QString longBody = QString("Message body line\n").repeated(200);
+            testMessages.append(QJsonObject{{"uid", QString::number(i + 1)}, {"from", senders.at(i % senders.size())}, {"subject", subjects.at(i % subjects.size())}, {"date", "Jun 12, 2026"}, {"unread", i == 19 || i == 17}});
+        const QString longBody = QString("Hi there,\n\nThanks for taking a look at the project. I have shared a few ideas for the next update, and I would love to hear what you think.\n\nWe have gathered the notes from everyone and put together a small plan for the next milestone. The first step is to make the experience easier to navigate and to keep the details clear.\n\nWhen you have a moment, please take a look at the proposed changes. There is no rush: we can discuss everything together at our next catch-up.\n\nThanks again for your time and for all the thoughtful feedback.\n\nBest,\nMaya\n\n") + QString("A short example message for testing the reader.\n").repeated(200);
         const QByteArray payload = QJsonDocument(QJsonObject{{"ok", true}, {"body", longBody}, {"messages", testMessages}}).toJson(QJsonDocument::Compact);
         const QByteArray requestsPath = dir.filePath("requests").toUtf8();
         QVERIFY(write(mail, "#!/bin/sh\ncat >> '" + requestsPath + "'\nprintf '\\n' >> '" + requestsPath + "'\nprintf '%s' '" + payload + "'\n"));
@@ -585,10 +587,12 @@ private slots:
         QTRY_VERIFY(window->property("inReader").toBool());
         QCOMPARE(readSignal.count(), 1);
         const int selected = messages->property("currentIndex").toInt();
+        if (const QString shot = qEnvironmentVariable("OMAMAIL_TEST_READER_SHOT"); !shot.isEmpty()) {
+            QTest::qWait(100);
+            QVERIFY(window->grabWindow().save(shot));
+        }
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_VERIFY(window->property("readerScrollPosition").toReal() > 0);
-        if (const QString shot = qEnvironmentVariable("OMAMAIL_TEST_READER_SHOT"); !shot.isEmpty())
-            QVERIFY(window->grabWindow().save(shot));
         QCOMPARE(messages->property("currentIndex").toInt(), selected);
         QTest::keyClick(window, Qt::Key_Up);
         QTRY_COMPARE(window->property("readerScrollPosition").toReal(), 0.0);

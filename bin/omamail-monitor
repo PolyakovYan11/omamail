@@ -65,6 +65,19 @@ def unread_count(client):
     return int(match.group(1))
 
 
+def login_error_is_permanent(error):
+    # imaplib raises IMAP4.error for both "wrong password" and a server that is
+    # temporarily refusing LOGIN. Only the former should stop the monitor.
+    text = str(error).lower()
+    temporary = ('temporar', 'try again', 'unavailable', 'too many', 'rate limit',
+                 'throttl', 'busy', 'internal error', 'server error', 'maintenance')
+    permanent = ('authenticationfailed', 'authentication failed', 'invalid credential',
+                 'invalid user', 'invalid password', 'auth failed', 'login failed', 'password')
+    if any(marker in text for marker in temporary):
+        return False
+    return any(marker in text for marker in permanent)
+
+
 def watch(account, report=emit):
     host, user, password, port = account
     with imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=20) as client:
@@ -72,8 +85,10 @@ def watch(account, report=emit):
             client.login(user, password)
         except imaplib.IMAP4.abort:
             raise
-        except imaplib.IMAP4.error:
-            raise AuthenticationError() from None
+        except imaplib.IMAP4.error as exc:
+            if login_error_is_permanent(exc):
+                raise AuthenticationError() from None
+            raise
         status, _ = client.select('INBOX', readonly=True)
         if status != 'OK':
             raise RuntimeError('Unable to open inbox')

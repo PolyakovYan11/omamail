@@ -87,6 +87,7 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
                 }
                 if (m_readUid == m_operationUid) { m_body.clear(); m_messageDetails.clear(); }
                 emit messagesChanged();
+                emit mailStateChanged();
             }
             else if (m_action == "flag") {
                 for (int i = 0; i < m_messages.size(); ++i) {
@@ -100,13 +101,14 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
                     break;
                 }
                 emit messagesChanged();
+                emit mailStateChanged();
             }
             else if (m_action == "attachment") {
                 emit attachmentSaved(result.value("path").toString());
             }
             else if (m_action == "delete" || m_action == "mark_all_read") {
                 m_preserveOperationError = false;
-                if (m_action == "delete") m_body.clear();
+                if (m_action == "delete") { m_body.clear(); m_messageDetails.clear(); }
                 m_pendingReconnect = true;
                 emit messageRead();
             }
@@ -374,6 +376,17 @@ void Backend::send(const QVariantMap &message) {
     request.insert("attachments", paths);
     run("send", request);
 }
+void Backend::clearMessage() {
+    if (m_body.isEmpty() && m_messageDetails.isEmpty()) return;
+    m_body.clear();
+    m_messageDetails.clear();
+    emit changed();
+}
+
+QString Backend::fileUrl(const QString &path) const {
+    return QUrl::fromLocalFile(path).toString();
+}
+
 void Backend::run(const QString &action, const QVariantMap &extra) {
     if (busy() || m_account.isEmpty()) return;
     QFile script(":/mail.py");

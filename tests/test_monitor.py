@@ -45,6 +45,20 @@ class MonitorTest(unittest.TestCase):
         with self.assertRaises(monitor.AuthenticationError):
             monitor.watch(('imap.example.test', 'user', 'secret', 993))
 
+    def test_temporary_login_errors_are_retryable(self):
+        self.assertFalse(monitor.login_error_is_permanent(monitor.imaplib.IMAP4.error('try again later')))
+        self.assertFalse(monitor.login_error_is_permanent(monitor.imaplib.IMAP4.error('server busy')))
+        self.assertTrue(monitor.login_error_is_permanent(monitor.imaplib.IMAP4.error('[AUTHENTICATIONFAILED] invalid credentials')))
+        self.assertTrue(monitor.login_error_is_permanent(monitor.imaplib.IMAP4.error('LOGIN failed: invalid user or password')))
+
+    @patch.object(monitor.imaplib, 'IMAP4_SSL')
+    def test_temporary_login_failure_is_not_authentication_error(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.login.side_effect = monitor.imaplib.IMAP4.error('temporarily unavailable')
+        with self.assertRaises(monitor.imaplib.IMAP4.error) as caught:
+            monitor.watch(('imap.example.test', 'user', 'secret', 993))
+        self.assertNotIsInstance(caught.exception, monitor.AuthenticationError)
+
     @patch.object(monitor.subprocess, 'run')
     def test_loads_legacy_and_multiple_profiles(self, run):
         first = {'imapHost':'imap.example.test', 'username':'one', 'password':'secret', 'imapPort':993}

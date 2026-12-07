@@ -12,6 +12,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtTest>
 
 #include "backend.h"
@@ -429,12 +430,18 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(backend.searchQuery(), QString("hello"));
         QCOMPARE(backend.messages().first().toMap().value("subject").toString(), QString("Found"));
+        QCOMPARE(backend.fileUrl("/tmp/report#1?.pdf"),
+                 QUrl::fromLocalFile("/tmp/report#1?.pdf").toString());
+        QVERIFY(backend.fileUrl("/tmp/report#1?.pdf").contains("%23"));
+        QSignalSpy stateChanged(&backend, &Backend::mailStateChanged);
         backend.setFlag("2", "seen", true);
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(backend.messages().first().toMap().value("unread").toBool(), false);
+        QTRY_COMPARE(stateChanged.count(), 1);
         backend.setFlag("2", "flagged", true);
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(backend.messages().first().toMap().value("flagged").toBool(), true);
+        QTRY_COMPARE(stateChanged.count(), 2);
         QSignalSpy saved(&backend, &Backend::attachmentSaved);
         backend.saveAttachment("2", 0, "file:///tmp/report.pdf");
         QTRY_COMPARE(saved.count(), 1);
@@ -442,6 +449,7 @@ private slots:
         backend.moveMessage("2", "Trash");
         QTRY_VERIFY(!backend.busy());
         QVERIFY(backend.messages().isEmpty());
+        QTRY_COMPARE(stateChanged.count(), 3);
         backend.clearSearch();
         QTRY_VERIFY(!backend.busy());
         QVERIFY(backend.searchQuery().isEmpty());
@@ -457,6 +465,37 @@ private slots:
             if (request.value("action").toString() == "attachment") savedPath = request.value("path").toString() == "/tmp/report.pdf";
         }
         QVERIFY(searched && moved && flagged && savedPath);
+    }
+
+    void deleteClearsMessageDetails() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring";
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\nexit 0\n"));
+        const QByteArray inbox = R"({"ok":true,"folders":[{"name":"INBOX","label":"Inbox","special":"inbox"}],"messages":[{"uid":"1","from":"A","subject":"Inbox","date":"","unread":false,"flagged":false}]})";
+        const QByteArray details = R"({"ok":true,"uid":"1","body":"Body","from":"A","fromAddress":"a@example.test","to":["me@example.test"],"cc":[],"replyTo":[],"subject":"S","date":"","messageId":"<id@example.test>","references":"","attachments":[{"index":0,"filename":"note.txt","contentType":"text/plain","size":4}]})";
+        const QByteArray script = "#!/bin/sh\nrequest=$(cat)\nprintf '%s\\n' \"$request\" >> '" + path + "/requests'\n"
+            "case \"$request\" in\n"
+            "  *'\"action\":\"delete\"'*) printf '%s' '{\"ok\":true,\"deleted\":true}' ;;\n"
+            "  *'\"action\":\"read\"'*) printf '%s' '" + details + "' ;;\n"
+            "  *) printf '%s' '" + inbox + "' ;;\n"
+            "esac\n";
+        QVERIFY(write(mail, script));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("test@example.test", "test-password", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        backend.read("1");
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.body(), QString("Body"));
+        QCOMPARE(backend.messageDetails().value("attachments").toList().size(), 1);
+        backend.deleteMessage("1");
+        QTRY_VERIFY(!backend.busy());
+        QTRY_VERIFY(backend.body().isEmpty());
+        QVERIFY(backend.messageDetails().isEmpty());
     }
 
     void themeFallsBack() {
@@ -935,7 +974,7 @@ private slots:
         const QString mail = dir.path() + "/mail";
         QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\nexit 0\n"));
         const QByteArray inbox = R"({"ok":true,"folders":[{"name":"INBOX","label":"Inbox","special":"inbox"}],"messages":[{"uid":"1","from":"Sender <sender@example.test>","subject":"Hello","date":"Mon, 1 Jan 2026 10:00:00 +0300","unread":false,"flagged":false}]})";
-        const QByteArray details = R"({"ok":true,"uid":"1","body":"Original body","from":"Sender <sender@example.test>","fromAddress":"sender@example.test","to":["me@example.test"],"cc":["copy@example.test"],"replyTo":[],"subject":"Hello","date":"Mon, 1 Jan 2026 10:00:00 +0300","messageId":"<id@example.test>","references":"<root@example.test>","attachments":[{"index":0,"filename":"report.pdf","contentType":"application/pdf","size":46076}]})";
+        const QByteArray details = R"({"ok":true,"uid":"1","body":"Original body","from":"Sender <sender@example.test>","fromAddress":"sender@example.test","to":["me@example.test"],"cc":["copy@example.test"],"replyTo":["reply@example.test","second@example.test"],"subject":"Hello","date":"Mon, 1 Jan 2026 10:00:00 +0300","messageId":"<id@example.test>","references":"<root@example.test>","attachments":[{"index":0,"filename":"report.pdf","contentType":"application/pdf","size":46076}]})";
         const QByteArray script = "#!/bin/sh\nrequest=$(cat)\nprintf '%s\\n' \"$request\" >> '" + path + "/requests'\n"
             "case \"$request\" in\n"
             "  *'\"action\":\"read\"'*) printf '%s' '" + details + "' ;;\n"
@@ -984,7 +1023,7 @@ private slots:
         auto *ccField = compose->findChild<QObject *>("ccField");
         auto *composeSend = compose->findChild<QObject *>("composeSend");
         QVERIFY(recipient && subject && draft && ccField && composeSend);
-        QCOMPARE(recipient->property("text").toString(), QString("sender@example.test"));
+        QCOMPARE(recipient->property("text").toString(), QString("reply@example.test"));
         QCOMPARE(subject->property("text").toString(), QString("Re: Hello"));
         QVERIFY(draft->property("text").toString().contains("> Original body"));
         QVERIFY(QMetaObject::invokeMethod(recipient, "forceActiveFocus"));
@@ -1066,8 +1105,11 @@ private slots:
         QTest::keyClick(window, Qt::Key_G);
         QTRY_VERIFY(compose->property("opened").toBool());
         QTRY_VERIFY(compose->property("showCc").toBool());
+        QVERIFY(recipient->property("text").toString().contains("reply@example.test"));
+        QVERIFY(recipient->property("text").toString().contains("second@example.test"));
         QVERIFY(ccField->property("text").toString().contains("copy@example.test"));
         QVERIFY(!ccField->property("text").toString().contains("me@example.test"));
+        QVERIFY(!ccField->property("text").toString().contains("sender@example.test"));
         auto *attachPanel = compose->findChild<QObject *>("attachPanel");
         QVERIFY(attachPanel);
         compose->setProperty("attachments", QVariantList{"file:///tmp/report.pdf", "file:///tmp/photo.jpg"});

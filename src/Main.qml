@@ -74,7 +74,7 @@ ApplicationWindow {
         for (let i = 0; i < updated.length; ++i) {
             if (updated[i].uid === previousUid) { nextIndex = i; break }
         }
-        if (nextIndex < 0 && previousUid !== "") win.inReader = false
+        if (nextIndex < 0 && previousUid !== "") { win.inReader = false; backend.clearMessage() }
         if (nextIndex < 0 && updated.length > 0) nextIndex = Math.max(0, Math.min(previousIndex, updated.length - 1))
         visibleMessages = updated
         messages.currentIndex = nextIndex
@@ -639,19 +639,22 @@ ApplicationWindow {
                 subject.text = details.subject ? "Fwd: " + details.subject : ""
                 draft.text = compose.forwardHeader(details) + "\n" + (details.body || "")
             } else {
-                recipient.text = details.replyTo && details.replyTo.length ? details.replyTo[0] : (details.fromAddress || "")
+                const targets = (details.replyTo && details.replyTo.length) ? details.replyTo : [details.fromAddress]
+                const cleaned = targets.filter(function(address) { return String(address || "") !== "" })
+                recipient.text = kind === "replyAll" ? cleaned.join(", ") : (cleaned[0] || "")
                 subject.text = details.subject ? (details.subject.toLowerCase().indexOf("re:") === 0 ? details.subject : "Re: " + details.subject) : ""
                 if (kind === "replyAll") {
                     const own = String(backend.accountDetails.username || "").toLowerCase()
+                    const toKeys = {}
+                    targets.forEach(function(address) { const key = String(address || "").toLowerCase(); if (key) toKeys[key] = true })
                     const seen = {}
                     const copies = []
                     const add = function(address) {
                         const key = String(address || "").toLowerCase()
-                        if (!key || key === own || seen[key] || key === String(recipient.text).toLowerCase()) return
+                        if (!key || key === own || key in toKeys || seen[key]) return
                         seen[key] = true
                         copies.push(address)
                     }
-                    add(details.fromAddress)
                     ;(details.to || []).forEach(add)
                     ;(details.cc || []).forEach(add)
                     ccField.text = copies.join(", ")
@@ -824,8 +827,8 @@ ApplicationWindow {
         property string attachmentUid: ""
         property int attachmentIndex: 0
         property string attachmentName: ""
-        currentFolder: "file://" + backend.downloadDir
-        currentFile: "file://" + backend.downloadDir + "/" + attachmentName
+        currentFolder: backend.fileUrl(backend.downloadDir)
+        currentFile: backend.fileUrl(backend.downloadDir + "/" + attachmentName)
         onAccepted: backend.saveAttachment(attachmentUid, attachmentIndex, selectedFile)
     }
     Dialog {

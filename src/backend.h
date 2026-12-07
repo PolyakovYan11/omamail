@@ -63,9 +63,12 @@ public:
     Q_INVOKABLE void deleteMessage(const QString &uid);
     Q_INVOKABLE void markAllRead();
     Q_INVOKABLE void send(const QVariantMap &message);
+    Q_INVOKABLE void clearMessage();
+    Q_INVOKABLE QString fileUrl(const QString &path) const;
 signals:
     void changed();
     void messagesChanged();
+    void mailStateChanged();
     void accountsChanged();
     void foldersChanged();
     void folderChanged();

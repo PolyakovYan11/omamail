@@ -4,6 +4,13 @@ from email.message import EmailMessage
 from email.header import decode_header, make_header
 from html.parser import HTMLParser
 
+# A 25 MB attachment becomes ~34 MB of base64 plus headers, so cap the whole
+# message before downloading it. The cap also bounds parser memory.
+MAX_MESSAGE_BYTES = 40_000_000
+MAX_ATTACHMENT_BYTES = 25_000_000
+SENT_FALLBACK_NAMES = {'sent', 'sent items', 'sent messages', 'отправленные', 'отправлено', 'исходящие'}
+TRASH_FALLBACK_NAMES = {'trash', 'trash bin', 'deleted items', 'deleted messages', 'корзина', 'удалённые', 'удаленные'}
+
 def decoded(value):
     try:
         return str(make_header(decode_header(value or '')))
@@ -110,13 +117,30 @@ def attachment_parts(msg):
     return parts
 
 
+def utf8_name_limit(name, limit=255):
+    # File systems limit a name component in bytes, not characters. Keep the
+    # extension and cut the stem on a character boundary.
+    if len(name.encode('utf-8')) <= limit:
+        return name
+    stem, extension = os.path.splitext(name)
+    extension_bytes = extension.encode('utf-8')
+    if len(extension_bytes) > 32:
+        extension = extension_bytes[:32].decode('utf-8', 'ignore')
+        extension_bytes = extension.encode('utf-8')
+    budget = limit - len(extension_bytes)
+    if budget < 1:
+        return extension_bytes[:limit].decode('utf-8', 'ignore') or 'attachment'
+    return stem.encode('utf-8')[:budget].decode('utf-8', 'ignore') + extension
+
+
 def attachment_name(part, index):
     name = decoded(part.get_filename() or '').strip()
     if not name:
         extension = mimetypes.guess_extension(part.get_content_type()) or '.bin'
         name = f'attachment-{index + 1}{extension}'
     name = os.path.basename(name.replace('\\', '/'))
-    return name[:255] or f'attachment-{index + 1}.bin'
+    name = utf8_name_limit(name)
+    return name or f'attachment-{index + 1}.bin'
 
 
 def fetch_summaries(client, ordered, unseen_set):
@@ -126,7 +150,9 @@ def fetch_summaries(client, ordered, unseen_set):
         batch = ordered[offset:offset + 50]
         batch_set = set(batch)
         typ, parts = client.uid('fetch', b','.join(batch), '(UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] RFC822.SIZE)')
-        if typ != 'OK' or not parts:
+        if typ != 'OK':
+            raise RuntimeError('Could not fetch the message list')
+        if not parts:
             continue
         for part in parts:
             if not isinstance(part, tuple) or len(part) < 2 or not isinstance(part[0], bytes):
@@ -242,13 +268,30 @@ def find_trash(client):
             target = match.group(2)
             if target.lower() not in (b'inbox', b'"inbox"'):
                 return target
+    # Some servers do not advertise SPECIAL-USE but still have a conventional
+    # trash folder; accept it by name before giving up.
+    for entry in folders:
+        if not isinstance(entry, bytes) or len(entry) > 2048:
+            continue
+        match = PATTERN.match(entry)
+        if not match:
+            continue
+        flags = {flag.lower() for flag in match.group(1).split()}
+        if b'\\noselect' in flags:
+            continue
+        name = decode_utf7(unquote(match.group(2).decode('ascii', 'replace'))).casefold()
+        if name in TRASH_FALLBACK_NAMES:
+            return match.group(2)
     raise RuntimeError('The server did not identify a trash folder')
 
 
-def find_folder(client, special):
+def find_folder(client, special, fallback_names=()):
     status, entries = client.list()
-    if status != 'OK' or not entries:
+    if status != 'OK':
+        raise RuntimeError('Could not list the server folders')
+    if not entries:
         return None
+    fallback = None
     for entry in entries:
         if not isinstance(entry, bytes):
             continue
@@ -258,9 +301,14 @@ def find_folder(client, special):
         flags = {flag.lower() for flag in match.group(1).split()}
         if b'\\noselect' in flags:
             continue
+        target = match.group(2)
         if special in flags:
-            return match.group(2).decode('ascii', 'replace')
-    return None
+            return target.decode('ascii', 'replace')
+        if fallback_names and fallback is None:
+            name = decode_utf7(unquote(target.decode('ascii', 'replace'))).casefold()
+            if name in fallback_names:
+                fallback = target.decode('ascii', 'replace')
+    return fallback
 
 
 def require_ok(result, message):
@@ -291,7 +339,7 @@ def save_sent_copy(req, raw, sslctx):
     try:
         with imaplib.IMAP4_SSL(req['imapHost'], int(req['imapPort']), ssl_context=sslctx, timeout=20) as client:
             client.login(req['username'], req['password'])
-            target = find_folder(client, b'\\sent')
+            target = find_folder(client, b'\\sent', SENT_FALLBACK_NAMES)
             if not target:
                 return False, ''
             status, _ = client.append(target, r'(\Seen)', imaplib.Time2Internaldate(time.time()), raw)
@@ -365,7 +413,7 @@ def main(req):
             client.select(folder, readonly=False)
             typ, size = client.uid('fetch', uid, '(RFC822.SIZE)')
             found = re.search(rb'RFC822.SIZE (\d+)', size[0] if size else b'')
-            if typ != 'OK' or not found or int(found.group(1)) > 2_000_000: raise RuntimeError('Message is unavailable or larger than 2 MB')
+            if typ != 'OK' or not found or int(found.group(1)) > MAX_MESSAGE_BYTES: raise RuntimeError('Message is unavailable or larger than 40 MB')
             typ, data = client.uid('fetch', uid, '(BODY[])')
             if typ != 'OK' or not data or not isinstance(data[0], tuple): raise RuntimeError('Could not fetch message')
             msg = email.message_from_bytes(data[0][1], policy=email.policy.default)
@@ -403,9 +451,17 @@ def main(req):
         with imaplib.IMAP4_SSL(req['imapHost'], int(req['imapPort']), ssl_context=sslctx, timeout=20) as client:
             client.login(req['username'], req['password'])
             client.select(folder, readonly=True)
+            typ, size = client.uid('fetch', uid, '(RFC822.SIZE)')
+            found = re.search(rb'RFC822.SIZE (\d+)', size[0] if size else b'')
+            if typ != 'OK' or not found:
+                raise RuntimeError('Could not fetch message')
+            if int(found.group(1)) > MAX_MESSAGE_BYTES:
+                raise RuntimeError('Message is too large to save attachments')
             typ, data = client.uid('fetch', uid, '(BODY.PEEK[])')
             if typ != 'OK' or not data or not isinstance(data[0], tuple):
                 raise RuntimeError('Could not fetch message')
+            if len(data[0][1]) > MAX_MESSAGE_BYTES:
+                raise RuntimeError('Message is too large to save attachments')
             msg = email.message_from_bytes(data[0][1], policy=email.policy.default)
             parts = attachment_parts(msg)
             if index >= len(parts):
@@ -414,7 +470,7 @@ def main(req):
             payload = part.get_payload(decode=True)
             if payload is None:
                 payload = b''
-            if len(payload) > 25_000_000:
+            if len(payload) > MAX_ATTACHMENT_BYTES:
                 raise RuntimeError('The attachment is larger than 25 MB')
             with open(path, 'wb') as handle:
                 handle.write(payload)
@@ -535,7 +591,7 @@ def main(req):
                 raise RuntimeError('Attachment not found: ' + os.path.basename(path))
             size = os.path.getsize(path)
             total += size
-            if total > 25_000_000:
+            if total > MAX_ATTACHMENT_BYTES:
                 raise RuntimeError('Attachments are larger than 25 MB in total')
             content_type = mimetypes.guess_type(path)[0] or 'application/octet-stream'
             maintype, _, subtype = content_type.partition('/')

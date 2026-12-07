@@ -230,6 +230,26 @@ class MailTest(unittest.TestCase):
         self.assertIn('imap down', result['sentCopyError'])
 
     @patch.object(mail.imaplib, 'IMAP4_SSL')
+    @patch.object(mail.smtplib, 'SMTP_SSL')
+    def test_sent_copy_list_failure_is_reported(self, smtp_factory, imap_factory):
+        imap_client = imap_factory.return_value.__enter__.return_value
+        imap_client.list.return_value = ('NO', [b'failure'])
+        result = mail.main({**self.req, 'smtpPort':465, 'action':'send', 'to':'other@example.test', 'subject':'Hello', 'body':'Hi'})
+        self.assertTrue(result['sent'])
+        self.assertFalse(result['sentCopySaved'])
+        self.assertIn('Could not list', result['sentCopyError'])
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    @patch.object(mail.smtplib, 'SMTP_SSL')
+    def test_sent_copy_falls_back_to_a_conventional_sent_name(self, smtp_factory, imap_factory):
+        imap_client = imap_factory.return_value.__enter__.return_value
+        imap_client.list.return_value = ('OK', [b'(\\HasNoChildren) "/" Sent'])
+        imap_client.append.return_value = ('OK', [b'ok'])
+        result = mail.main({**self.req, 'smtpPort':465, 'action':'send', 'to':'other@example.test', 'subject':'Hello', 'body':'Hi'})
+        self.assertTrue(result['sentCopySaved'])
+        self.assertEqual(imap_client.append.call_args.args[0], 'Sent')
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_search_uses_utf8_and_fetches_summaries(self, factory):
         client = factory.return_value.__enter__.return_value
         client.uid.side_effect = [
@@ -283,7 +303,7 @@ class MailTest(unittest.TestCase):
                b'--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n'
                b'--b\r\nContent-Type: application/pdf; name="report.pdf"\r\nContent-Disposition: attachment; filename="report.pdf"\r\n'
                b'Content-Transfer-Encoding: base64\r\n\r\n' + base64.b64encode(b'%PDF-1.4 test') + b'\r\n--b--\r\n')
-        client.uid.side_effect = [('OK', [(b'body', raw)])]
+        client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 5000)']), ('OK', [(b'body', raw)])]
         with tempfile.TemporaryDirectory() as directory:
             target = os.path.join(directory, 'report.pdf')
             result = mail.main({**self.req, 'action': 'attachment', 'uid': '42', 'index': 0, 'path': target})
@@ -291,6 +311,71 @@ class MailTest(unittest.TestCase):
             self.assertEqual(result['filename'], 'report.pdf')
             with open(target, 'rb') as handle:
                 self.assertEqual(handle.read(), b'%PDF-1.4 test')
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_attachment_refuses_an_oversized_message_before_download(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 41000000)'])]
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(RuntimeError, 'too large'):
+                mail.main({**self.req, 'action': 'attachment', 'uid': '42', 'index': 0,
+                           'path': os.path.join(directory, 'report.pdf')})
+        self.assertEqual([call.args[0] for call in client.uid.call_args_list], ['fetch'])
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_attachment_from_a_message_over_the_old_two_megabyte_limit(self, factory):
+        client = factory.return_value.__enter__.return_value
+        raw = (b'From: sender@example.test\r\nSubject: big\r\nMIME-Version: 1.0\r\n'
+               b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+               b'--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n'
+               b'--b\r\nContent-Type: application/pdf; name="report.pdf"\r\n'
+               b'Content-Disposition: attachment; filename="report.pdf"\r\n'
+               b'Content-Transfer-Encoding: base64\r\n\r\n' + base64.b64encode(b'%PDF-1.4 test') + b'\r\n--b--\r\n')
+        client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 3000000)']), ('OK', [(b'body', raw)])]
+        with tempfile.TemporaryDirectory() as directory:
+            target = os.path.join(directory, 'report.pdf')
+            result = mail.main({**self.req, 'action': 'attachment', 'uid': '42', 'index': 0, 'path': target})
+            self.assertTrue(result['saved'])
+            with open(target, 'rb') as handle:
+                self.assertEqual(handle.read(), b'%PDF-1.4 test')
+
+    def test_attachment_name_respects_the_filesystem_byte_limit(self):
+        name = mail.utf8_name_limit('Ж' * 255 + '.pdf')
+        self.assertLessEqual(len(name.encode('utf-8')), 255)
+        self.assertTrue(name.endswith('.pdf'))
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_read_accepts_a_three_megabyte_message(self, factory):
+        client = factory.return_value.__enter__.return_value
+        raw = (b'From: sender@example.test\r\nSubject: big\r\nMIME-Version: 1.0\r\n'
+               b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+               b'--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n'
+               b'--b\r\nContent-Type: text/plain; name="note.txt"\r\n'
+               b'Content-Disposition: attachment; filename="note.txt"\r\n\r\ntext\r\n--b--\r\n')
+        client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 3000000)']), ('OK', [(b'body', raw)])]
+        details = mail.main({**self.req, 'action': 'read', 'uid': '42'})
+        self.assertEqual(details['body'], 'hello')
+        self.assertEqual(details['attachments'][0]['filename'], 'note.txt')
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_fetch_failure_is_reported(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.uid.side_effect = [('OK', [b'12']), ('OK', [b'12']), ('NO', [b'temporary failure'])]
+        with self.assertRaisesRegex(RuntimeError, 'message list'):
+            mail.main({**self.req, 'action': 'inbox'})
+        client.uid.side_effect = [('OK', [b'5']), ('NO', [b'temporary failure'])]
+        with self.assertRaisesRegex(RuntimeError, 'message list'):
+            mail.main({**self.req, 'action': 'search', 'query': 'hello'})
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_delete_falls_back_to_a_conventional_trash_name(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.list.return_value = ('OK', [b'(\\HasNoChildren) "/" "Trash"', b'(\\HasNoChildren) "/" INBOX'])
+        client.select.return_value = ('OK', [b'10'])
+        client.capabilities = ('MOVE', 'UIDPLUS')
+        client.uid.side_effect = [('OK', [b'1 (UID 42)']), ('OK', [b'ok'])]
+        self.assertTrue(mail.main({**self.req, 'action': 'delete', 'uid': '42'})['deleted'])
+        client.uid.assert_any_call('move', '42', b'"Trash"')
 
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     @patch.object(mail.smtplib, 'SMTP_SSL')

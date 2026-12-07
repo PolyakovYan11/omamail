@@ -60,7 +60,7 @@ public:
     void networkOffline();
     void networkAvailable();
     Q_INVOKABLE void read(const QString &uid);
-    Q_INVOKABLE void deleteMessage(const QString &uid);
+    Q_INVOKABLE void deleteMessage(const QString &uid, bool expectedPermanent = false);
     Q_INVOKABLE void markAllRead();
     Q_INVOKABLE void send(const QVariantMap &message);
     Q_INVOKABLE void clearMessage();

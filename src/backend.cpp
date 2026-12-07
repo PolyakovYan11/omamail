@@ -73,8 +73,14 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
             }
             else if (m_action == "send") {
                 m_preserveOperationError = false;
-                if (!result.value("sentCopyError").toString().isEmpty())
-                    m_error = tr("Message sent, but a copy was not saved in Sent.");
+                const QStringList rejected = result.value("rejectedRecipients").toStringList();
+                if (!rejected.isEmpty())
+                    m_error = tr("Message sent to some recipients. Rejected: %1").arg(rejected.join(", "));
+                if (result.contains("sentCopySaved") && !result.value("sentCopySaved").toBool()) {
+                    if (!m_error.isEmpty()) m_error += QLatin1Char('\n');
+                    m_error += tr("Message sent, but a copy was not saved in Sent.");
+                }
+                m_preserveOperationError = !m_error.isEmpty();
                 emit sent();
             }
             else if (m_action == "move") {
@@ -364,7 +370,7 @@ void Backend::runPendingReconnect() {
     refresh();
 }
 void Backend::read(const QString &uid) { m_body.clear(); m_messageDetails.clear(); run("read", {{"uid", uid}, {"folder", m_folder}}); }
-void Backend::deleteMessage(const QString &uid) { run("delete", {{"uid", uid}, {"folder", m_folder}}); }
+void Backend::deleteMessage(const QString &uid, bool expectedPermanent) { run("delete", {{"uid", uid}, {"folder", m_folder}, {"expectedPermanent", expectedPermanent}}); }
 void Backend::markAllRead() { run("mark_all_read", {{"folder", m_folder}}); }
 void Backend::send(const QVariantMap &message) {
     QVariantMap request = message;

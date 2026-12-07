@@ -389,7 +389,7 @@ private slots:
         const QString keyring = dir.path() + "/keyring";
         const QString mail = dir.path() + "/mail";
         QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
-        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\ncase \"$request\" in *send*) printf '%s' '{\"ok\":true,\"sent\":true,\"sentCopySaved\":false,\"sentCopyError\":\"refused\"}';; *) printf '%s' '{\"ok\":true,\"messages\":[]}';; esac\n"));
+        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\ncase \"$request\" in *send*) printf '%s' '{\"ok\":true,\"sent\":true,\"sentCopySaved\":false,\"rejectedRecipients\":[\"bad@example.test\"]}';; *) printf '%s' '{\"ok\":true,\"messages\":[]}';; esac\n"));
         QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         Backend backend(nullptr, keyring, mail);
@@ -398,7 +398,11 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         backend.send(QVariantMap{{"to", "other@example.test"}, {"subject", "subject"}, {"body", "body"}});
         QTRY_VERIFY(!backend.busy());
-        QCOMPARE(backend.error(), QString("Message sent, but a copy was not saved in Sent."));
+        QVERIFY(backend.error().contains("bad@example.test"));
+        QVERIFY(backend.error().contains("Message sent, but a copy was not saved in Sent."));
+        backend.refresh();
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.error().contains("bad@example.test"));
         QVERIFY(backend.connected());
     }
 
@@ -1011,6 +1015,20 @@ private slots:
         auto *readerAttachmentPanel = item(window->contentItem(), "attachmentPanel");
         QVERIFY(readerAttachmentPanel);
         QTRY_VERIFY(readerAttachmentPanel->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_F);
+        auto *forwardCompose = window->findChild<QObject *>("compose");
+        QVERIFY(forwardCompose);
+        QTRY_VERIFY(forwardCompose->property("opened").toBool());
+        QCOMPARE(forwardCompose->property("forwardedAttachments").toList().size(), 1);
+        QCOMPARE(forwardCompose->property("forwardUid").toString(), QString("1"));
+        auto *forwardRecipient = forwardCompose->findChild<QObject *>("recipient");
+        QVERIFY(forwardRecipient);
+        forwardRecipient->setProperty("text", "forward@example.test");
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        QTRY_VERIFY(!forwardCompose->property("visible").toBool());
+        QTRY_VERIFY(!backend.busy());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
         if (const QString shot = qEnvironmentVariable("OMAMAIL_TEST_ATTACH_READER_SHOT"); !shot.isEmpty())
             QVERIFY(window->grabWindow().save(shot));
         QTest::keyClick(window, Qt::Key_R);
@@ -1122,15 +1140,20 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         QFile requests(dir.path() + "/requests");
         QVERIFY(requests.open(QIODevice::ReadOnly));
-        bool sent = false;
+        bool sent = false, forwarded = false;
         for (const auto &line : requests.readAll().split('\n')) {
             const auto request = QJsonDocument::fromJson(line).object();
             if (request.value("action").toString() != "send") continue;
-            sent = request.value("inReplyTo").toString() == "<id@example.test>"
+            const auto forward = request.value("forwardAttachments").toObject();
+            forwarded = forwarded || (forward.value("uid").toString() == "1"
+                && forward.value("folder").toString() == "INBOX"
+                && forward.value("indices").toArray() == QJsonArray{0});
+            sent = sent || (request.value("inReplyTo").toString() == "<id@example.test>"
                 && request.value("references").toString() == "<root@example.test> <id@example.test>"
-                && request.value("cc").toString().contains("copy@example.test");
+                && request.value("cc").toString().contains("copy@example.test"));
         }
         QVERIFY(sent);
+        QVERIFY(forwarded);
         QCoreApplication::removeTranslator(&translator);
     }
 

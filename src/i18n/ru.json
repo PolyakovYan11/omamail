@@ -61,6 +61,7 @@
   "Mark all as read?": "Отметить все прочитанными?",
   "All unread messages in this folder will be marked as read on the server.": "Все непрочитанные письма этой папки будут отмечены прочитанными на сервере.",
   "Message sent, but a copy was not saved in Sent.": "Письмо отправлено, но копия не сохранена в «Отправленных».",
+  "Message sent to some recipients. Rejected: %1": "Письмо отправлено не всем. Сервер отклонил адреса: %1",
   "Delete / Backspace — move message to trash": "Delete / Backspace — переместить письмо в корзину",
   "Ctrl+Shift+R — mark all as read": "Ctrl+Shift+R — отметить все прочитанными",
   "Up/Down scroll  |  Left back to messages  |  F1 help": "↑/↓ прокрутка  |  ← к письмам  |  F1 помощь",

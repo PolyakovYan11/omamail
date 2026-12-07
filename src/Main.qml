@@ -570,7 +570,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 TerminalButton { id: deleteCancel; text: qsTr("Cancel"); onClicked: deleteDialog.close() }
-                TerminalButton { id: deleteConfirm; objectName: "confirmDelete"; text: backend.folderSpecial === "trash" ? qsTr("Delete") : qsTr("Move to trash"); enabled: backend.connected && !backend.busy; onClicked: { deleteDialog.close(); backend.deleteMessage(deleteDialog.messageUid) } }
+                TerminalButton { id: deleteConfirm; objectName: "confirmDelete"; text: backend.folderSpecial === "trash" ? qsTr("Delete") : qsTr("Move to trash"); enabled: backend.connected && !backend.busy; onClicked: { deleteDialog.close(); backend.deleteMessage(deleteDialog.messageUid, backend.folderSpecial === "trash") } }
             }
         }
     }
@@ -606,14 +606,18 @@ ApplicationWindow {
         property string inReplyTo: ""
         property string references: ""
         property var attachments: []
+        property var forwardedAttachments: []
+        property string forwardUid: ""
+        property string forwardFolder: ""
         property bool showCc: false
         function sendMessage() {
             if (backend.busy || recipient.text.trim() === "") return
-            backend.send({to: recipient.text, cc: ccField.text, bcc: bccField.text, subject: subject.text, body: draft.text, inReplyTo: compose.inReplyTo, references: compose.references, attachments: compose.attachments})
+            backend.send({to: recipient.text, cc: ccField.text, bcc: bccField.text, subject: subject.text, body: draft.text, inReplyTo: compose.inReplyTo, references: compose.references, attachments: compose.attachments, forwardAttachments: compose.forwardedAttachments.length ? {uid: compose.forwardUid, folder: compose.forwardFolder, indices: compose.forwardedAttachments.map(function(item) { return item.index })} : null})
         }
         function resetFields() {
             recipient.text = ""; ccField.text = ""; bccField.text = ""; subject.text = ""; draft.text = ""
             inReplyTo = ""; references = ""; attachments = []; showCc = false; mode = "new"
+            forwardedAttachments = []; forwardUid = ""; forwardFolder = ""
         }
         function quote(text) {
             return String(text || "").split("\n").map(function(line) { return "> " + line }).join("\n")
@@ -638,6 +642,9 @@ ApplicationWindow {
             if (kind === "forward") {
                 subject.text = details.subject ? "Fwd: " + details.subject : ""
                 draft.text = compose.forwardHeader(details) + "\n" + (details.body || "")
+                forwardedAttachments = details.attachments || []
+                forwardUid = String(details.uid)
+                forwardFolder = backend.folder
             } else {
                 const targets = (details.replyTo && details.replyTo.length) ? details.replyTo : [details.fromAddress]
                 const cleaned = targets.filter(function(address) { return String(address || "") !== "" })
@@ -771,25 +778,25 @@ ApplicationWindow {
                     }
                     Rectangle {
                         id: attachPanel; objectName: "attachPanel"
-                        visible: compose.attachments.length > 0
+                        visible: compose.attachments.length + compose.forwardedAttachments.length > 0
                         Layout.fillWidth: true
-                        Layout.preferredHeight: attachHeader.implicitHeight + Math.min(compose.attachments.length, 3) * 20 + 18
+                        Layout.preferredHeight: attachHeader.implicitHeight + Math.min(compose.attachments.length + compose.forwardedAttachments.length, 3) * 20 + 18
                         color: win.panelColor; border.color: theme.accent; radius: Math.min(4, theme.radius)
                         ColumnLayout {
                             anchors.fill: parent; anchors.margins: 6; spacing: 2
                             Label {
                                 id: attachHeader; Layout.fillWidth: true
-                                text: qsTr("Attachments: %1").arg(compose.attachments.length)
+                                text: qsTr("Attachments: %1").arg(compose.attachments.length + compose.forwardedAttachments.length)
                                 color: theme.accent; font.bold: true; font.pixelSize: 11
                             }
                             ListView {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: Math.min(compose.attachments.length, 3) * 20
-                                clip: true; model: compose.attachments; spacing: 1
+                                Layout.preferredHeight: Math.min(compose.attachments.length + compose.forwardedAttachments.length, 3) * 20
+                                clip: true; model: compose.forwardedAttachments.map(function(item) { return item.filename }).concat(compose.attachments.map(compose.fileName)); spacing: 1
                                 delegate: Label {
                                     required property var modelData
                                     width: ListView.view.width; height: 20
-                                    text: "📎 " + compose.fileName(modelData)
+                                    text: "📎 " + modelData
                                     elide: Text.ElideMiddle; font.pixelSize: 11
                                     verticalAlignment: Text.AlignVCenter; textFormat: Text.PlainText
                                 }

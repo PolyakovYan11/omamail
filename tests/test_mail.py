@@ -3,6 +3,7 @@ import importlib.util
 import os
 import tempfile
 import unittest
+from email.message import EmailMessage
 from unittest.mock import MagicMock, patch
 from pathlib import Path
 
@@ -13,6 +14,87 @@ spec.loader.exec_module(mail)
 class MailTest(unittest.TestCase):
     def setUp(self):
         self.req = {'username':'person@example.test', 'password':'secret', 'imapHost':'imap.example.test', 'imapPort':993, 'smtpHost':'smtp.example.test', 'smtpPort':587}
+
+    @patch.object(mail.smtplib, 'SMTP_SSL')
+    @patch.object(mail, 'save_sent_copy', return_value=(False, ''))
+    def test_partial_delivery_reports_rejected_recipients(self, saved, smtp):
+        smtp.return_value.send_message.return_value = {'bad@example.test': (550, b'no such user')}
+        result = mail.main({**self.req, 'smtpPort': 465, 'action': 'send', 'to': 'ok@example.test, bad@example.test'})
+        self.assertTrue(result['sent'])
+        self.assertFalse(result['sentCopySaved'])
+        self.assertEqual(result['rejectedRecipients'], ['bad@example.test'])
+        smtp.return_value.send_message.assert_called_once()
+
+    @patch.object(mail.smtplib, 'SMTP_SSL')
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_missing_sent_folder_reports_unsaved_copy(self, imap, smtp):
+        imap.return_value.__enter__.return_value.list.return_value = ('OK', [b'(\\HasNoChildren) "/" INBOX'])
+        smtp.return_value.send_message.return_value = {}
+        result = mail.main({**self.req, 'smtpPort': 465, 'action': 'send', 'to': 'ok@example.test'})
+        self.assertTrue(result['sent'])
+        self.assertFalse(result['sentCopySaved'])
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_unflagged_trash_is_identified_and_changed_trash_stops_deletion(self, factory):
+        client = factory.return_value.__enter__.return_value
+        client.list.return_value = ('OK', [b'(\\HasNoChildren) "/" "Trash"'])
+        self.assertEqual(mail.list_folders(client)[0]['special'], 'trash')
+        client.select.return_value = ('OK', [b'1'])
+        client.uid.return_value = ('OK', [b'1 (UID 42)'])
+        client.capabilities = ('UIDPLUS',)
+        with self.assertRaisesRegex(RuntimeError, 'trash folder changed'):
+            mail.main({**self.req, 'action': 'delete', 'uid': '42', 'folder': '"Trash"', 'expectedPermanent': False})
+        self.assertEqual([call.args[0] for call in client.uid.call_args_list], ['fetch'])
+
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_eml_attachment_can_be_read_and_saved(self, factory):
+        original = EmailMessage(); original['Subject'] = 'Inside'; original.set_content('message body')
+        original.add_attachment(b'nested', maintype='text', subtype='plain', filename='nested.txt')
+        outer = EmailMessage(); outer.set_content('outer body'); outer.add_attachment(original, filename='original.eml')
+        raw = outer.as_bytes()
+        client = factory.return_value.__enter__.return_value
+        client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 1000)']), ('OK', [(b'body', raw)])] * 2
+        details = mail.main({**self.req, 'action': 'read', 'uid': '1'})
+        self.assertEqual([a['filename'] for a in details['attachments']], ['original.eml'])
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'original.eml')
+            mail.main({**self.req, 'action': 'attachment', 'uid': '1', 'index': 0, 'path': path})
+            with open(path, 'rb') as saved:
+                self.assertIn(b'Subject: Inside', saved.read())
+
+    @patch.object(mail, 'save_sent_copy', return_value=(True, ''))
+    @patch.object(mail.smtplib, 'SMTP_SSL')
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_forward_includes_original_attachment_before_sending(self, factory, smtp, saved):
+        original = EmailMessage(); original.set_content('body')
+        original.add_attachment(b'file contents', maintype='application', subtype='octet-stream', filename='report.bin')
+        nested = EmailMessage(); nested['Subject'] = 'Embedded'; nested.set_content('inside')
+        original.add_attachment(nested, filename='original.eml')
+        raw = original.as_bytes()
+        client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
+        client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 1000)']), ('OK', [(b'body', raw)])]
+        result = mail.main({**self.req, 'smtpPort': 465, 'action': 'send', 'to': 'other@example.test',
+                            'forwardAttachments': {'uid': '42', 'folder': 'INBOX', 'indices': [0, 1]}})
+        self.assertTrue(result['sent'])
+        sent = smtp.return_value.send_message.call_args.args[0]
+        attachments = list(sent.iter_attachments())
+        self.assertEqual(attachments[0].get_filename(), 'report.bin')
+        self.assertEqual(attachments[0].get_payload(decode=True), b'file contents')
+        self.assertEqual(attachments[1].get_filename(), 'original.eml')
+        self.assertEqual(attachments[1].get_payload(0)['Subject'], 'Embedded')
+        self.assertEqual(client.uid.call_args.args[2], '(BODY.PEEK[])')
+
+    @patch.object(mail.smtplib, 'SMTP_SSL')
+    @patch.object(mail.imaplib, 'IMAP4_SSL')
+    def test_forward_does_not_send_when_original_is_missing(self, factory, smtp):
+        client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'0'])
+        client.uid.return_value = ('OK', [])
+        with self.assertRaisesRegex(RuntimeError, 'Original message'):
+            mail.main({**self.req, 'smtpPort': 465, 'action': 'send', 'to': 'other@example.test',
+                       'forwardAttachments': {'uid': '42', 'folder': 'INBOX', 'indices': [0]}})
+        smtp.assert_not_called()
 
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_inbox_uses_read_only_and_peek(self, factory):

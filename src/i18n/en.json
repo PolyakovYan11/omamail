@@ -45,6 +45,7 @@
   "Mark all as read?": "Mark all as read?",
   "All unread messages in this folder will be marked as read on the server.": "All unread messages in this folder will be marked as read on the server.",
   "Message sent, but a copy was not saved in Sent.": "Message sent, but a copy was not saved in Sent.",
+  "Message sent to some recipients. Rejected: %1": "Message sent to some recipients. Rejected: %1",
   "To": "To",
   "Subject": "Subject",
   "Message": "Message",

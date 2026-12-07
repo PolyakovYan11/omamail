@@ -109,12 +109,32 @@ def address_list(value):
 # attachment disposition, in the same order every time.
 def attachment_parts(msg):
     parts = []
-    for part in msg.walk():
-        if part.is_multipart():
-            continue
+    def visit(part):
         if part.get_filename() or part.get_content_disposition() == 'attachment':
             parts.append(part)
+        elif part.is_multipart():
+            for child in part.iter_parts():
+                visit(child)
+    visit(msg)
     return parts
+
+
+def attachment_payload(part):
+    payload = part.get_payload(decode=True)
+    if payload is not None:
+        return payload
+    if part.get_content_type() == 'message/rfc822' and part.is_multipart():
+        return b'\r\n'.join(item.as_bytes(policy=email.policy.SMTP) for item in part.get_payload())
+    raise RuntimeError('Unsupported attachment format')
+
+
+def add_attachment(msg, payload, content_type, filename):
+    maintype, subtype = content_type.split('/', 1)
+    if content_type == 'message/rfc822':
+        nested = email.message_from_bytes(payload, policy=email.policy.default)
+        msg.add_attachment(nested, subtype='rfc822', filename=filename)
+    else:
+        msg.add_attachment(payload, maintype=maintype, subtype=subtype, filename=filename)
 
 
 def utf8_name_limit(name, limit=255):
@@ -225,6 +245,7 @@ def list_folders(client):
     status, entries = client.list()
     if status != 'OK' or not entries:
         return []
+    trash = trash_from_entries(entries)
     folders = []
     seen = set()
     for entry in entries:
@@ -246,18 +267,17 @@ def list_folders(client):
         seen.add(name)
         special = 'inbox' if name.upper() == 'INBOX' else ''
         for flag, kind in SPECIAL_USE:
-            if flag in flags:
+            if flag in flags and kind != 'trash':
                 special = special or kind
                 break
+        if trash and unquote(token).casefold() == unquote(trash.decode('ascii', 'replace')).casefold():
+            special = 'trash'
         folders.append({'name': token, 'label': decode_utf7(name), 'special': special})
     folders.sort(key=lambda folder: (FOLDER_ORDER.get(folder['special'], 7), folder['label'].casefold()))
     return folders
 
 
-def find_trash(client):
-    status, folders = client.list()
-    if status != 'OK' or not folders:
-        raise RuntimeError('Could not find the server trash folder')
+def trash_from_entries(folders):
     # Keep the server's quoted/encoded mailbox name intact for the IMAP command.
     for entry in folders:
         if not isinstance(entry, bytes) or len(entry) > 2048:
@@ -282,7 +302,17 @@ def find_trash(client):
         name = decode_utf7(unquote(match.group(2).decode('ascii', 'replace'))).casefold()
         if name in TRASH_FALLBACK_NAMES:
             return match.group(2)
-    raise RuntimeError('The server did not identify a trash folder')
+    return None
+
+
+def find_trash(client):
+    status, folders = client.list()
+    if status != 'OK' or not folders:
+        raise RuntimeError('Could not find the server trash folder')
+    trash = trash_from_entries(folders)
+    if trash is None:
+        raise RuntimeError('The server did not identify a trash folder')
+    return trash
 
 
 def find_folder(client, special, fallback_names=()):
@@ -420,7 +450,7 @@ def main(req):
             body = message_text(msg)
             attachments = []
             for index, part in enumerate(attachment_parts(msg)):
-                payload = part.get_payload(decode=True) or b''
+                payload = attachment_payload(part)
                 attachments.append({'index': index, 'filename': attachment_name(part, index),
                                     'contentType': part.get_content_type(), 'size': len(payload)})
             from_addresses = address_list(msg.get('From'))
@@ -467,9 +497,7 @@ def main(req):
             if index >= len(parts):
                 raise RuntimeError('The attachment is no longer available')
             part = parts[index]
-            payload = part.get_payload(decode=True)
-            if payload is None:
-                payload = b''
+            payload = attachment_payload(part)
             if len(payload) > MAX_ATTACHMENT_BYTES:
                 raise RuntimeError('The attachment is larger than 25 MB')
             with open(path, 'wb') as handle:
@@ -528,7 +556,10 @@ def main(req):
             data = require_ok(client.uid('fetch', uid, '(UID)'), 'Could not find message')
             if not data or not any(isinstance(item, bytes) and re.search(rb'\bUID\s+' + uid.encode() + rb'\b', item) for item in data):
                 raise RuntimeError('Message is no longer in the folder')
-            if unquote(trash.decode('ascii', 'replace')).casefold() == unquote(folder).casefold():
+            permanent = unquote(trash.decode('ascii', 'replace')).casefold() == unquote(folder).casefold()
+            if 'expectedPermanent' in req and req['expectedPermanent'] is not permanent:
+                raise RuntimeError('The server trash folder changed; refresh and try again')
+            if permanent:
                 # Already in the trash: emptying it is a real deletion, and
                 # only UID EXPUNGE keeps it to this one message.
                 if 'UIDPLUS' not in client.capabilities:
@@ -584,6 +615,37 @@ def main(req):
         if not isinstance(attachments, list) or len(attachments) > 20:
             raise ValueError('Invalid attachments')
         total = 0
+        forward = req.get('forwardAttachments')
+        if forward:
+            if not isinstance(forward, dict):
+                raise ValueError('Invalid forwarded attachments')
+            uid, indices = forward.get('uid'), forward.get('indices')
+            if not isinstance(uid, str) or not uid.isascii() or not uid.isdigit():
+                raise ValueError('Invalid message ID')
+            if (not isinstance(indices, list) or len(indices) + len(attachments) > 20
+                    or any(type(i) is not int or i < 0 for i in indices) or len(set(indices)) != len(indices)):
+                raise ValueError('Invalid forwarded attachments')
+            folder = request_folder({'folder': forward.get('folder')})
+            with imaplib.IMAP4_SSL(req['imapHost'], int(req['imapPort']), ssl_context=sslctx, timeout=20) as imap:
+                imap.login(req['username'], req['password'])
+                require_ok(imap.select(folder, readonly=True), 'Could not open the folder')
+                typ, size = imap.uid('fetch', uid, '(RFC822.SIZE)')
+                found = re.search(rb'RFC822.SIZE (\d+)', size[0] if size else b'')
+                if typ != 'OK' or not found or int(found.group(1)) > MAX_MESSAGE_BYTES:
+                    raise RuntimeError('Original message is unavailable or larger than 40 MB')
+                typ, data = imap.uid('fetch', uid, '(BODY.PEEK[])')
+                if typ != 'OK' or not data or not isinstance(data[0], tuple) or len(data[0][1]) > MAX_MESSAGE_BYTES:
+                    raise RuntimeError('Could not fetch the original message')
+                parts = attachment_parts(email.message_from_bytes(data[0][1], policy=email.policy.default))
+                for index in indices:
+                    if index >= len(parts):
+                        raise RuntimeError('A forwarded attachment is no longer available')
+                    part = parts[index]
+                    payload = attachment_payload(part)
+                    total += len(payload)
+                    if total > MAX_ATTACHMENT_BYTES:
+                        raise RuntimeError('Attachments are larger than 25 MB in total')
+                    add_attachment(msg, payload, part.get_content_type(), attachment_name(part, index))
         for path in attachments:
             if not isinstance(path, str) or not os.path.isabs(path) or '\x00' in path:
                 raise ValueError('Invalid attachment path')
@@ -594,9 +656,8 @@ def main(req):
             if total > MAX_ATTACHMENT_BYTES:
                 raise RuntimeError('Attachments are larger than 25 MB in total')
             content_type = mimetypes.guess_type(path)[0] or 'application/octet-stream'
-            maintype, _, subtype = content_type.partition('/')
             with open(path, 'rb') as handle:
-                msg.add_attachment(handle.read(), maintype=maintype, subtype=subtype, filename=os.path.basename(path))
+                add_attachment(msg, handle.read(), content_type, os.path.basename(path))
         port = int(req['smtpPort'])
         if port == 465:
             client = smtplib.SMTP_SSL(req['smtpHost'], port, timeout=20, context=sslctx)
@@ -604,11 +665,14 @@ def main(req):
             client = smtplib.SMTP(req['smtpHost'], port, timeout=20)
             client.ehlo(); client.starttls(context=sslctx); client.ehlo()
         with client:
-            client.login(req['username'], req['password']); client.send_message(msg)
+            client.login(req['username'], req['password'])
+            refused = client.send_message(msg)
         # The Sent copy keeps everything the recipients saw, minus the Bcc list.
         if bcc: del msg['Bcc']
         saved, error = save_sent_copy(req, msg.as_bytes(), sslctx)
         result: dict = {'sent': True, 'sentCopySaved': saved}
+        if isinstance(refused, dict) and refused:
+            result['rejectedRecipients'] = list(refused.keys())
         if error: result['sentCopyError'] = error
         return result
     raise ValueError('Unknown action')

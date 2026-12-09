@@ -16,6 +16,7 @@ namespace {
 const QHash<QString, QColor> &fallbackColors() {
     static const QHash<QString, QColor> colors{
         {"accent", QColor("#FFD60A")},  {"background", QColor("#0e0e10")}, {"foreground", QColor("#e6e6e9")},
+        {"lighter_background", QColor("#1b1b20")},
         {"selection", QColor("#3a3a40")}, {"muted", QColor("#5c5c66")},    {"red", QColor("#f7768e")},
         {"green", QColor("#9ece6a")},   {"yellow", QColor("#e0af68")},     {"orange", QColor("#ff9e64")},
         {"blue", QColor("#7aa2f7")},    {"magenta", QColor("#bb9af7")},    {"cyan", QColor("#7dcfff")},
@@ -178,6 +179,10 @@ QVariantMap Theme::colors() const {
         colors.insert(it.key(), it.value());
     for (auto it = m_colors.begin(); it != m_colors.end(); ++it)
         colors.insert(it.key(), it.value());
+    if (!m_colors.isEmpty() && !m_colors.contains("lighter_background")) {
+        const QColor background = color("background");
+        colors.insert("lighter_background", m_light ? background.darker(105) : background.lighter(135));
+    }
     return colors;
 }
 

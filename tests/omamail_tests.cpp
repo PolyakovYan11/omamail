@@ -11,7 +11,9 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrl>
 #include <QtTest>
 
@@ -177,6 +179,34 @@ private slots:
         QVERIFY(backend.messages().isEmpty());
     }
 
+    void partialResultsArePublishedAtomicallyAndCleared() {
+        QTemporaryDir dir;
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
+        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\ncase \"$request\" in *'\"action\":\"search\"'*) printf '%s' '{\"ok\":true,\"search\":\"needle\",\"searchIncomplete\":true,\"searchOmitted\":3,\"messages\":[]}';; *) printf '%s' '{\"ok\":true,\"messagesMissing\":2,\"messages\":[]}';; esac\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("user@example.test", "secret", "imap", 993, "smtp", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.property("messagesMissing").toInt(), 2);
+        QVERIFY(!backend.property("searchIncomplete").toBool());
+        bool observedSearch = false;
+        connect(&backend, &Backend::messagesChanged, &backend, [&] {
+            if (backend.searchQuery() == "needle") {
+                observedSearch = backend.property("searchIncomplete").toBool()
+                    && backend.property("searchOmitted").toInt() == 3
+                    && backend.property("messagesMissing").toInt() == 0;
+            }
+        });
+        backend.search("needle"); QTRY_VERIFY(!backend.busy());
+        QVERIFY(observedSearch);
+        backend.clearSearch(); QTRY_VERIFY(!backend.busy());
+        QVERIFY(!backend.property("searchIncomplete").toBool());
+        QCOMPARE(backend.property("searchOmitted").toInt(), 0);
+        QCOMPARE(backend.property("messagesMissing").toInt(), 2);
+    }
+
     void accountIsSavedAndRestored() {
         QTemporaryDir dir;
         const QByteArray path = dir.path().toUtf8();
@@ -204,6 +234,173 @@ private slots:
             QVERIFY(!restored.accountDetails().contains("password"));
             QVERIFY2(restored.error().isEmpty(), qPrintable(restored.error()));
         }
+    }
+
+    void switchingAccountsDoesNotSignalWidgetRefresh() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\nif [ \"$1\" = store ]; then cat > '" + path + "/secret'; else cat '" + path + "/secret'; fi\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ok\":true,\"messages\":[]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        QSignalSpy stored(&backend, &Backend::accountStored);
+        backend.connectAccount("one@example.test", "pw", "imap", 993, "smtp", 465);
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(stored.count(), 1);
+        backend.connectAccount("two@example.test", "pw", "imap", 993, "smtp", 465);
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(stored.count(), 2);
+        // Switching to an already saved account rewrites only the active index;
+        // the bar widget must not restart its monitor for that.
+        backend.selectAccount(0);
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(stored.count(), 2);
+    }
+
+    void senderAddressAndSmtpSecurityAreStoredAndSent() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\nif [ \"$1\" = store ]; then cat > '" + path + "/secret'; else cat '" + path + "/secret'; fi\n"));
+        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\necho \"$request\" >> '" + path + "/requests'\ncase \"$request\" in *'\"action\":\"send\"'*) printf '%s' '{\"ok\":true,\"sent\":true,\"sentCopySaved\":true}';; *) printf '%s' '{\"ok\":true,\"messages\":[]}';; esac\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("login@example.test", "pw", "imap", 993, "smtp", 465, "sender@example.test", "starttls");
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY2(backend.error().isEmpty(), qPrintable(backend.error()));
+        const auto account = readCatalog(dir.path() + "/secret").value("accounts").toArray()[0].toObject();
+        QCOMPARE(account.value("from").toString(), QString("sender@example.test"));
+        QCOMPARE(account.value("smtpSecurity").toString(), QString("starttls"));
+        backend.send({{"to", "dest@example.test"}, {"subject", "hi"}, {"body", "hello"}});
+        QTRY_VERIFY(!backend.busy());
+        QFile requests(dir.path() + "/requests");
+        QVERIFY(requests.open(QIODevice::ReadOnly));
+        QString sentRequest;
+        for (const QByteArray &line : requests.readAll().split('\n'))
+            if (line.contains("\"action\":\"send\"")) sentRequest = line;
+        QVERIFY(sentRequest.contains("\"from\":\"sender@example.test\""));
+        QVERIFY(sentRequest.contains("\"smtpSecurity\":\"starttls\""));
+        // A sender that is not an email address is rejected before any network.
+        backend.connectAccount("login@example.test", "pw", "imap", 993, "smtp", 465, "not-an-email");
+        QCOMPARE(backend.error(), QStringLiteral("Invalid account details."));
+    }
+
+    void retryKeyringLookupAfterUnlockPreservesExistingAccounts() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        const QJsonObject old{{"username", "old"}, {"password", "secret"}, {"imapHost", "imap"}, {"imapPort", 993}, {"smtpHost", "smtp"}, {"smtpPort", 465}};
+        QVERIFY(write(dir.path() + "/secret", QJsonDocument(QJsonObject{{"version", 2}, {"active", 0}, {"accounts", QJsonArray{old}}}).toJson()));
+        QVERIFY(write(dir.path() + "/locked", "1"));
+        QVERIFY(write(keyring, "#!/bin/sh\nif [ \"$1\" = lookup ]; then if [ -e '" + path + "/locked' ]; then echo locked >&2; exit 1; fi; cat '" + path + "/secret'; else cat > '" + path + "/secret'; fi\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ok\":true,\"messages\":[]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.restoreAccount(); QTRY_VERIFY(!backend.busy());
+        QVERIFY(!backend.hasAccount()); QVERIFY(!backend.error().isEmpty());
+        QVERIFY(QFile::remove(dir.path() + "/locked"));
+        backend.restoreAccount(); QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        backend.connectAccount("new", "secret", "imap", 993, "smtp", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        QCOMPARE(readCatalog(dir.path() + "/secret").value("accounts").toArray().size(), 2);
+    }
+
+    void allAccountsCanBeRemovedAndStayRemoved() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncase \"$1\" in store) cat > '" + path + "/secret';; clear) rm -f '" + path + "/secret';; lookup) if [ -f '" + path + "/secret' ]; then cat '" + path + "/secret'; else exit 1; fi;; esac\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ok\":true,\"messages\":[]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        {
+            Backend backend(nullptr, keyring, mail);
+            backend.connectAccount("one", "secret", "imap", 993, "smtp", 465);
+            QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+            backend.removeAccount(0); QTRY_VERIFY(!backend.busy());
+            QVERIFY(backend.accounts().isEmpty()); QVERIFY(!backend.hasAccount());
+            QVERIFY(!QFile::exists(dir.path() + "/secret"));
+        }
+        Backend restored(nullptr, keyring, mail);
+        restored.restoreAccount(); QTRY_VERIFY(!restored.busy());
+        QVERIFY(restored.accounts().isEmpty()); QVERIFY(!restored.hasAccount());
+    }
+
+    void failedReplacementDoesNotAuthorizeFutureWrites() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(dir.path() + "/secret", "{broken"));
+        QVERIFY(write(keyring, "#!/bin/sh\nif [ \"$1\" = lookup ]; then cat '" + path + "/secret'; else cat > '" + path + "/secret'; fi\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ok\":true,\"messages\":[]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.restoreAccount(); QTRY_VERIFY(!backend.busy());
+        backend.connectAccount("one", "secret", "imap", 993, "smtp", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner));
+        backend.replaceCorruptKeyring(); QTRY_VERIFY(!backend.busy());
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        backend.connectAccount("two", "secret", "imap", 993, "smtp", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        QFile file(dir.path() + "/secret"); QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("{broken"));
+    }
+
+    void corruptKeyringRequiresExplicitReplacement() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(dir.path() + "/secret", "{broken"));
+        QVERIFY(write(keyring, "#!/bin/sh\nif [ \"$1\" = lookup ]; then cat '" + path + "/secret'; else cat > '" + path + "/secret'; fi\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ok\":true,\"messages\":[]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.restoreAccount(); QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.property("corruptKeyring").toBool());
+        backend.connectAccount("one@example.test", "secret", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        QFile file(dir.path() + "/secret"); QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), QByteArray("{broken")); file.close();
+        QVERIFY(QMetaObject::invokeMethod(&backend, "replaceCorruptKeyring"));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(readCatalog(dir.path() + "/secret").value("accounts").toArray().size(), 1);
+        QVERIFY(!backend.property("corruptKeyring").toBool());
+        QVERIFY(backend.error().isEmpty());
+    }
+
+    void accountRemovalIsTransactional() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\nif [ \"$1\" = lookup ]; then cat '" + path + "/secret'; elif [ -e '" + path + "/fail' ]; then cat >/dev/null; exit 1; else cat > '" + path + "/secret'; fi\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ok\":true,\"messages\":[]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("one@example.test", "secret1", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        backend.connectAccount("two@example.test", "secret2", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        QVERIFY(write(dir.path() + "/fail", "1"));
+        QVERIFY(QMetaObject::invokeMethod(&backend, "removeAccount", Q_ARG(int, 0)));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.accounts().size(), 2);
+        QCOMPARE(readCatalog(dir.path() + "/secret").value("accounts").toArray().size(), 2);
+        QVERIFY(QFile::remove(dir.path() + "/fail"));
+        QVERIFY(QMetaObject::invokeMethod(&backend, "removeAccount", Q_ARG(int, 0)));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.accounts().size(), 1);
+        QCOMPARE(backend.activeAccount(), 0);
+        const auto profile = readCatalog(dir.path() + "/secret");
+        QCOMPARE(profile.value("accounts").toArray().size(), 1);
+        QCOMPARE(profile.value("accounts").toArray()[0].toObject().value("username").toString(), QString("two@example.test"));
+        QCOMPARE(profile.value("active").toInt(), 0);
     }
 
     void multipleAccountsAndLegacyMigration() {
@@ -251,6 +448,27 @@ private slots:
             QCOMPARE(restored.activeAccount(), 0);
             QCOMPARE(restored.accounts().at(1).toMap().value("address").toString(), QString("second@example.test"));
         }
+    }
+
+    void failedLoginCanBeSavedAfterRetry() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat > '" + path + "/secret'\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nif [ -e '" + path + "/fail' ]; then printf '%s' '{\"ok\":false,\"authentication_error\":true,\"error\":\"login failed\"}'; else printf '%s' '{\"ok\":true,\"messages\":[]}'; fi\n"));
+        QVERIFY(write(dir.path() + "/fail", "1"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("test@example.test", "secret", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(!backend.connected());
+        QVERIFY(QFile::remove(dir.path() + "/fail"));
+        backend.reconnect();
+        QTRY_VERIFY(backend.connected());
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.accounts().size(), 1);
+        QCOMPARE(readCatalog(dir.path() + "/secret").value("accounts").toArray().size(), 1);
     }
 
     void reconnectsAfterConnectionReturns() {
@@ -383,13 +601,170 @@ private slots:
         QVERIFY(readSent);
     }
 
+    void keyringWatchdogPreventsUnsafeOverwrite() {
+        QTemporaryDir dir;
+        const QString keyring = dir.path() + "/keyring";
+        QVERIFY(write(keyring, "#!/bin/sh\nexec sleep 20\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, "/nonexistent");
+        backend.restoreAccount();
+        auto *watchdog = backend.findChild<QTimer *>("secretWatchdog");
+        QVERIFY(watchdog); watchdog->setInterval(50);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 3000);
+        QVERIFY(backend.error().contains("timed out", Qt::CaseInsensitive));
+        // No keyring lookup succeeded; an explicit corrupt-record replacement is not permitted.
+        backend.replaceCorruptKeyring();
+        QVERIFY(!backend.busy());
+    }
+
+    void overlongSearchIsReported() {
+        QTemporaryDir dir;
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"ok\":true,\"messages\":[]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("user", "secret", "imap", 993, "smtp", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        backend.search(QString(501, 'x'));
+        QVERIFY(!backend.error().isEmpty());
+        QVERIFY(!backend.busy());
+    }
+
+    void destructorTerminatesActiveHelper() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(mail, "#!/bin/sh\ntrap 'printf done > \"" + path + "/terminated\"; exit 0' TERM\nprintf ready > '" + path + "/ready'\nwhile :; do :; done\n"));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        auto backend = std::make_unique<Backend>(nullptr, "/nonexistent", mail);
+        backend->connectAccount("user", "secret", "imap", 993, "smtp", 465);
+        QTRY_VERIFY(QFile::exists(dir.path() + "/ready"));
+        backend.reset();
+        QVERIFY(QFile::exists(dir.path() + "/terminated"));
+    }
+
+    void helperStderrIsReportedWhenJsonIsInvalid() {
+        QTemporaryDir dir;
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(mail, "#!/bin/sh\ncat >/dev/null\nprintf '%s' 'helper import failed' >&2\nexit 1\n"));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, "/nonexistent", mail);
+        backend.connectAccount("user", "secret", "imap", 993, "smtp", 465);
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.error().contains("helper import failed"));
+    }
+
+    void mailWatchdogReleasesBusyAndReportsTimeout() {
+        QTemporaryDir dir;
+        const QString mail = dir.path() + "/mail";
+        QVERIFY(write(mail, "#!/bin/sh\nexec sleep 20\n"));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, "/nonexistent", mail);
+        backend.connectAccount("user", "secret", "imap", 993, "smtp", 465);
+        QVERIFY(backend.busy());
+        auto *watchdog = backend.findChild<QTimer *>("mailWatchdog");
+        QVERIFY(watchdog); watchdog->setInterval(50);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 3000);
+        QVERIFY(backend.error().contains("timed out", Qt::CaseInsensitive));
+    }
+
+    void missingFolderFallsBackWithNotification() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
+        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\ncase \"$request\" in *'\"folder\":\"Gone\"'*) printf '%s' '{\"ok\":true,\"messages\":[],\"folderUnavailable\":\"Gone\",\"folders\":[{\"name\":\"INBOX\"}]}';; *) if [ -e '" + path + "/gone' ]; then printf '%s' '{\"ok\":true,\"messages\":[],\"folders\":[{\"name\":\"INBOX\"}]}'; else printf '%s' '{\"ok\":true,\"messages\":[],\"folders\":[{\"name\":\"INBOX\"},{\"name\":\"Gone\"}]}'; fi;; esac\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("user", "secret", "imap", 993, "smtp", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        QVERIFY(write(dir.path() + "/gone", "1"));
+        backend.selectFolder("Gone");
+        QTRY_COMPARE(backend.folder(), QString("INBOX")); QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.error().contains("Gone"));
+        QVERIFY(backend.connected());
+    }
+
+    void busyReadKeepsExistingMessage() {
+        QTemporaryDir dir;
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
+        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\ncase \"$request\" in *'\"action\":\"read\"'*) printf '%s' '{\"ok\":true,\"body\":\"original\",\"uid\":\"1\"}';; *'\"action\":\"flag\"'*) sleep 1; printf '%s' '{\"ok\":true}';; *) printf '%s' '{\"ok\":true,\"messages\":[]}';; esac\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("user", "secret", "imap", 993, "smtp", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        backend.read("1"); QTRY_VERIFY(!backend.busy()); QCOMPARE(backend.body(), QString("original"));
+        backend.setFlag("1", "seen", true); QVERIFY(backend.busy());
+        backend.read("2"); QCOMPARE(backend.body(), QString("original"));
+        QTRY_VERIFY(!backend.busy());
+    }
+
+    void accountInputIsValidatedAndTrimmed() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
+        QVERIFY(write(mail, "#!/bin/sh\ncat > '" + path + "/request'\nprintf '%s' '{\"ok\":true,\"messages\":[]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("  ", "secret", "imap", 993, "smtp", 465);
+        QVERIFY(!backend.busy()); QVERIFY(!backend.hasAccount()); QVERIFY(!backend.error().isEmpty());
+        backend.connectAccount("  user  ", " secret ", " imap ", 993, " smtp ", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        const auto req = readCatalog(dir.path() + "/request");
+        QCOMPARE(req.value("username").toString(), QString("user"));
+        QCOMPARE(req.value("imapHost").toString(), QString("imap"));
+        QCOMPARE(req.value("smtpHost").toString(), QString("smtp"));
+        QCOMPARE(req.value("password").toString(), QString(" secret "));
+    }
+
+    void rejectsNonLocalAttachmentsWithoutSending() {
+        QTemporaryDir dir;
+        const QByteArray path = dir.path().toUtf8();
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
+        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\nprintf '%s\\n' \"$request\" >> '" + path + "/requests'\nprintf '%s' '{\"ok\":true,\"messages\":[]}'\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("test@example.test", "secret", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        backend.send({{"attachments", QVariantList{"https://example.test/file"}}});
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(!backend.error().isEmpty());
+        QFile requests(dir.path() + "/requests"); QVERIFY(requests.open(QIODevice::ReadOnly));
+        QVERIFY(!requests.readAll().contains("\"action\":\"send\""));
+    }
+
+    void interactiveErrorReplacesSendWarning() {
+        QTemporaryDir dir;
+        const QString keyring = dir.path() + "/keyring", mail = dir.path() + "/mail";
+        QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
+        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\ncase \"$request\" in *'\"action\":\"send\"'*) printf '%s' '{\"ok\":true,\"rejectedRecipients\":[\"bad\"]}';; *'\"action\":\"read\"'*) printf '%s' '{\"ok\":false,\"error\":\"read failure\"}';; *) printf '%s' '{\"ok\":true,\"messages\":[]}';; esac\n"));
+        QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        Backend backend(nullptr, keyring, mail);
+        backend.connectAccount("test@example.test", "secret", "imap.example.test", 993, "smtp.example.test", 465);
+        QTRY_VERIFY(backend.connected()); QTRY_VERIFY(!backend.busy());
+        backend.send({}); QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.error().contains("bad"));
+        backend.read("1"); QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.error(), QString("read failure"));
+    }
+
     void sentCopyWarningIsReported() {
         QTemporaryDir dir;
         const QByteArray path = dir.path().toUtf8();
         const QString keyring = dir.path() + "/keyring";
         const QString mail = dir.path() + "/mail";
         QVERIFY(write(keyring, "#!/bin/sh\ncat >/dev/null\n"));
-        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\ncase \"$request\" in *send*) printf '%s' '{\"ok\":true,\"sent\":true,\"sentCopySaved\":false,\"rejectedRecipients\":[\"bad@example.test\"]}';; *) printf '%s' '{\"ok\":true,\"messages\":[]}';; esac\n"));
+        QVERIFY(write(mail, "#!/bin/sh\nrequest=$(cat)\ncase \"$request\" in *send*) printf '%s' '{\"ok\":true,\"sent\":true,\"sentCopySaved\":false,\"sentCopyError\":\"append failed\",\"rejectedRecipients\":[\"bad@example.test\"]}';; *) printf '%s' '{\"ok\":true,\"messages\":[]}';; esac\n"));
         QVERIFY(QFile::setPermissions(keyring, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         QVERIFY(QFile::setPermissions(mail, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         Backend backend(nullptr, keyring, mail);
@@ -400,6 +775,7 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         QVERIFY(backend.error().contains("bad@example.test"));
         QVERIFY(backend.error().contains("Message sent, but a copy was not saved in Sent."));
+        QVERIFY(backend.error().contains("append failed"));
         backend.refresh();
         QTRY_VERIFY(!backend.busy());
         QVERIFY(backend.error().contains("bad@example.test"));
@@ -496,13 +872,15 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(backend.body(), QString("Body"));
         QCOMPARE(backend.messageDetails().value("attachments").toList().size(), 1);
-        QSignalSpy stateChanged(&backend, &Backend::messageRead);
+        QSignalSpy stateChanged(&backend, &Backend::mailStateChanged);
+        QSignalSpy readSignal(&backend, &Backend::messageRead);
         backend.deleteMessage("1");
         QTRY_VERIFY(!backend.busy());
         QTRY_VERIFY(backend.body().isEmpty());
         QVERIFY(backend.messageDetails().isEmpty());
         QVERIFY(backend.messages().isEmpty());
         QCOMPARE(stateChanged.size(), 1);
+        QCOMPARE(readSignal.size(), 0);
         QTest::qWait(100);
         QFile requests(dir.path() + "/requests");
         QVERIFY(requests.open(QIODevice::ReadOnly));
@@ -804,6 +1182,7 @@ private slots:
         auto *deleteDialog = window->findChild<QObject *>("deleteDialog");
         auto *markDialog = window->findChild<QObject *>("markAllDialog");
         QVERIFY(deleteDialog && markDialog);
+        QSignalSpy mutationSignal(&backend, &Backend::mailStateChanged);
         QTest::keyClick(window, Qt::Key_Delete);
         QTRY_VERIFY(deleteDialog->property("opened").toBool());
         if (const QString prefix = qEnvironmentVariable("OMAMAIL_TEST_DIALOG_PREFIX"); !prefix.isEmpty())
@@ -819,7 +1198,8 @@ private slots:
         QTest::keyClick(window, Qt::Key_Right);
         QTRY_VERIFY(deleteConfirm->property("activeFocus").toBool());
         QTest::keyClick(window, Qt::Key_Return);
-        QTRY_COMPARE(readSignal.count(), 3);
+        QTRY_COMPARE(mutationSignal.count(), 1);
+        QCOMPARE(readSignal.count(), 2);
         QTRY_VERIFY(!backend.busy());
         QTRY_VERIFY(backend.connected());
         QTRY_VERIFY(!deleteDialog->property("visible").toBool());
@@ -827,7 +1207,7 @@ private slots:
         QTRY_VERIFY(markDialog->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!markDialog->property("visible").toBool());
-        QCOMPARE(readSignal.count(), 3);
+        QCOMPARE(readSignal.count(), 2);
         auto *markButton = item(window->contentItem(), "markAllButton");
         QVERIFY(markButton);
         const QPoint buttonCenter = markButton->mapToScene(QPointF(markButton->width() / 2, markButton->height() / 2)).toPoint();
@@ -840,7 +1220,8 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_VERIFY(markConfirm->property("activeFocus").toBool());
         QTest::keyClick(window, Qt::Key_Return);
-        QTRY_COMPARE(readSignal.count(), 4);
+        QTRY_COMPARE(mutationSignal.count(), 2);
+        QCOMPARE(readSignal.count(), 2);
         QTRY_VERIFY(!backend.busy());
         QFile requests(dir.filePath("requests"));
         QVERIFY(requests.open(QIODevice::ReadOnly));
@@ -883,6 +1264,13 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down);
         QVERIFY(draft->property("activeFocus").toBool());
         QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        auto *attachButton = compose->findChild<QObject *>("attachButton");
+        auto *ccToggle = compose->findChild<QObject *>("ccToggle");
+        QVERIFY(attachButton && ccToggle);
+        QTRY_VERIFY(attachButton->property("activeFocus").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_VERIFY(ccToggle->property("activeFocus").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
         QTRY_VERIFY(composeCancel->property("activeFocus").toBool());
         QTest::keyClick(window, Qt::Key_Right);
         QTRY_VERIFY(composeSend->property("activeFocus").toBool());

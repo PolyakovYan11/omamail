@@ -37,6 +37,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_unflagged_trash_is_identified_and_changed_trash_stops_deletion(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.list.return_value = ('OK', [b'(\\HasNoChildren) "/" "Trash"'])
         self.assertEqual(mail.list_folders(client)[0]['special'], 'trash')
         client.select.return_value = ('OK', [b'1'])
@@ -53,6 +54,7 @@ class MailTest(unittest.TestCase):
         outer = EmailMessage(); outer.set_content('outer body'); outer.add_attachment(original, filename='original.eml')
         raw = outer.as_bytes()
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 1000)']), ('OK', [(b'body', raw)])] * 2
         details = mail.main({**self.req, 'action': 'read', 'uid': '1'})
         self.assertEqual([a['filename'] for a in details['attachments']], ['original.eml'])
@@ -73,6 +75,7 @@ class MailTest(unittest.TestCase):
         raw = original.as_bytes()
         client = factory.return_value.__enter__.return_value
         client.select.return_value = ('OK', [b'1'])
+        client.select.return_value = ('OK', [b'1'])
         client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 1000)']), ('OK', [(b'body', raw)])]
         result = mail.main({**self.req, 'smtpPort': 465, 'action': 'send', 'to': 'other@example.test',
                             'forwardAttachments': {'uid': '42', 'folder': 'INBOX', 'indices': [0, 1]}})
@@ -89,6 +92,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_forward_does_not_send_when_original_is_missing(self, factory, smtp):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.select.return_value = ('OK', [b'0'])
         client.uid.return_value = ('OK', [])
         with self.assertRaisesRegex(RuntimeError, 'Original message'):
@@ -99,6 +103,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_inbox_uses_read_only_and_peek(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.uid.side_effect = [('OK', [b'12']), ('OK', [b'12']), ('OK', [(b'1 (UID 12 FLAGS ()', b'From: sender@example.test\r\nSubject: Hello\r\n\r\n')])]
         result = mail.main({**self.req, 'action':'inbox'})
         client.select.assert_called_once_with('INBOX', readonly=True)
@@ -109,6 +114,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_old_unread_is_included_and_flags_are_authoritative(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         def reply(command, *args):
             if command == 'search':
                 return ('OK', [b' '.join(str(i).encode() for i in range(1, 61))] if args[-1] == 'ALL' else [b'1 60'])
@@ -130,6 +136,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_html_only_message_is_read_as_text(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         html = '<html><head><style>p{color:red}</style><title>skip me</title></head><body><h1>Hello</h1><p>World &amp; <b>friends</b></p><script>evil()</script><ul><li>one</li><li>two</li></ul></body></html>'
         raw = ('From: sender@example.test\r\nSubject: html\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n' + html).encode('utf-8')
         client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 400)']), ('OK', [(b'body', raw)])]
@@ -144,6 +151,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_multipart_alternative_prefers_plain_text(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         raw = (b'From: sender@example.test\r\nSubject: both\r\nMIME-Version: 1.0\r\n'
                b'Content-Type: multipart/alternative; boundary="b"\r\n\r\n'
                b'--b\r\nContent-Type: text/plain; charset=cp1251\r\nContent-Transfer-Encoding: base64\r\n\r\n'
@@ -156,6 +164,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_html_alternative_is_used_when_plain_is_missing(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         raw = (b'From: sender@example.test\r\nSubject: html\r\nMIME-Version: 1.0\r\n'
                b'Content-Type: multipart/alternative; boundary="b"\r\n\r\n'
                b'--b\r\nContent-Type: text/html; charset=x-unknown\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n'
@@ -167,6 +176,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_opening_message_marks_it_read(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 50)']), ('OK', [(b'body', b'Content-Type: text/plain\r\n\r\nhello')])]
         result = mail.main({**self.req, 'action': 'read', 'uid': '1'})
         client.select.assert_called_once_with('INBOX', readonly=False)
@@ -176,6 +186,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_move_selected_message_to_server_trash(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.list.return_value = ('OK', [b'(\\Trash) "/" "[Gmail]/Trash"'])
         client.select.return_value = ('OK', [b'10'])
         client.capabilities = ('MOVE', 'UIDPLUS')
@@ -187,6 +198,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_uidplus_fallback_expunge_is_limited_to_selected_uid(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.list.return_value = ('OK', [b'(\\Trash) "/" Trash'])
         client.select.return_value = ('OK', [b'10'])
         client.capabilities = ('UIDPLUS',)
@@ -200,6 +212,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_no_trash_or_safe_move_does_not_mutate(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.list.return_value = ('OK', [b'(\\Inbox) "/" INBOX'])
         with self.assertRaises(RuntimeError):
             mail.main({**self.req, 'action':'delete', 'uid':'42'})
@@ -215,6 +228,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_mark_all_reads_every_unseen_uid_on_server(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.select.return_value = ('OK', [b'300'])
         ids = b' '.join(str(i).encode() for i in range(1, 252))
         client.uid.side_effect = [('OK', [ids]), ('OK', [b'ok']), ('OK', [b'ok'])]
@@ -228,6 +242,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_partial_mark_failure_is_reported(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.select.return_value = ('OK', [b'300'])
         ids = b' '.join(str(i).encode() for i in range(1, 252))
         client.uid.side_effect = [('OK', [ids]), ('OK', [b'ok']), ('NO', [b'failed'])]
@@ -247,6 +262,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_folders_are_decoded_and_sorted(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.list.return_value = ('OK', [
             b'(\\HasNoChildren \\Trash) "/" "&BCMENAQwBDsEUQQ9BD0ESwQ1-"',
             b'(\\HasNoChildren) "/" "My Folder"',
@@ -263,6 +279,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_inbox_reads_the_requested_folder(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.uid.side_effect = [('OK', [b'']), ('OK', [b''])]
         client.list.return_value = ('OK', [b'(\\HasNoChildren \\Sent) "/" "Sent Items"'])
         result = mail.main({**self.req, 'action':'inbox', 'folder':'"Sent Items"'})
@@ -277,6 +294,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_delete_in_trash_is_permanent(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.list.return_value = ('OK', [b'(\\HasNoChildren \\Trash) "/" Trash', b'(\\HasNoChildren) "/" INBOX'])
         client.select.return_value = ('OK', [b'10'])
         client.capabilities = ('MOVE', 'UIDPLUS')
@@ -334,6 +352,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_search_uses_utf8_and_fetches_summaries(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.uid.side_effect = [
             ('OK', [b'5 6']),
             ('OK', [(b'7 (UID 6 FLAGS (\\Seen))', b'From: sender@example.test\r\nSubject: Found\r\n\r\n')]),
@@ -347,6 +366,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_search_sends_non_ascii_as_a_literal(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.uid.side_effect = [('OK', [b'']), ('OK', [])]
         result = mail.main({**self.req, 'action': 'search', 'query': 'Привет'})
         self.assertEqual(client.uid.call_args_list[0].args, ('search', 'CHARSET', 'UTF-8', 'TEXT'))
@@ -356,6 +376,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_flag_updates_the_server(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.select.return_value = ('OK', [b'1'])
         client.uid.side_effect = [('OK', [b'ok'])]
         result = mail.main({**self.req, 'action': 'flag', 'uid': '42', 'flag': 'flagged', 'value': True})
@@ -368,6 +389,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_move_uses_the_target_token(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.capabilities = ('MOVE', 'UIDPLUS')
         client.select.return_value = ('OK', [b'1'])
         client.uid.side_effect = [('OK', [b'1 (UID 42)']), ('OK', [b'ok'])]
@@ -380,6 +402,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_attachment_is_saved_to_disk(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         raw = (b'From: sender@example.test\r\nSubject: files\r\nMIME-Version: 1.0\r\n'
                b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
                b'--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n'
@@ -397,6 +420,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_attachment_refuses_an_oversized_message_before_download(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.uid.side_effect = [('OK', [b'1 (RFC822.SIZE 41000000)'])]
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(RuntimeError, 'too large'):
@@ -407,6 +431,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_attachment_from_a_message_over_the_old_two_megabyte_limit(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         raw = (b'From: sender@example.test\r\nSubject: big\r\nMIME-Version: 1.0\r\n'
                b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
                b'--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n'
@@ -429,6 +454,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_read_accepts_a_three_megabyte_message(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         raw = (b'From: sender@example.test\r\nSubject: big\r\nMIME-Version: 1.0\r\n'
                b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
                b'--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n'
@@ -442,6 +468,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_fetch_failure_is_reported(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.uid.side_effect = [('OK', [b'12']), ('OK', [b'12']), ('NO', [b'temporary failure'])]
         with self.assertRaisesRegex(RuntimeError, 'message list'):
             mail.main({**self.req, 'action': 'inbox'})
@@ -452,6 +479,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_delete_falls_back_to_a_conventional_trash_name(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         client.list.return_value = ('OK', [b'(\\HasNoChildren) "/" "Trash"', b'(\\HasNoChildren) "/" INBOX'])
         client.select.return_value = ('OK', [b'10'])
         client.capabilities = ('MOVE', 'UIDPLUS')
@@ -484,6 +512,7 @@ class MailTest(unittest.TestCase):
     @patch.object(mail.imaplib, 'IMAP4_SSL')
     def test_read_returns_reply_details_and_attachments(self, factory):
         client = factory.return_value.__enter__.return_value
+        client.select.return_value = ('OK', [b'1'])
         raw = (b'From: "Sender Name" <sender@example.test>\r\nTo: me@example.test\r\nCc: copy@example.test\r\n'
                b'Subject: Details\r\nDate: Mon, 1 Jan 2026 10:00:00 +0300\r\nMessage-ID: <id@example.test>\r\n'
                b'References: <root@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n'

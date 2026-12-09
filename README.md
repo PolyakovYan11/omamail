@@ -24,7 +24,7 @@ OmaMail is currently installed from source; it is not an official Omarchy packag
 1. Install the build and runtime dependencies:
 
    ```bash
-   sudo pacman -S --needed base-devel cmake git python libsecret qt6-base qt6-declarative qt6-svg qt6-wayland
+   sudo pacman -S --needed base-devel cmake git nodejs python libsecret qt6-base qt6-declarative qt6-svg qt6-wayland
    ```
 
 2. Clone, build, test and install the app:
@@ -42,7 +42,7 @@ OmaMail is currently installed from source; it is not an official Omarchy packag
 
    ```bash
    install -d "$HOME/.config/omarchy/plugins/local.omamail/i18n"
-   install -m 644 plugin/manifest.json plugin/BarWidget.qml plugin/Tooltip.js "$HOME/.config/omarchy/plugins/local.omamail/"
+   install -m 644 plugin/manifest.json plugin/BarWidget.qml plugin/Service.qml plugin/qmldir plugin/Tooltip.js "$HOME/.config/omarchy/plugins/local.omamail/"
    install -m 644 plugin/i18n/*.json "$HOME/.config/omarchy/plugins/local.omamail/i18n/"
    omarchy plugin validate "$HOME/.config/omarchy/plugins/local.omamail"
    omarchy bar put local.omamail --section right
@@ -70,7 +70,8 @@ Credentials and account configuration are saved together in the system keyring, 
 | Shortcut | Action |
 | --- | --- |
 | Arrow keys, Enter | Navigate menus; Enter or Right opens a message, Up/Down scroll it, Left returns |
-| Tab or Ctrl+Up/Down | Move between fields and buttons while composing |
+| Tab, Ctrl+Up/Down or Shift+Up/Down | Move between fields and buttons while composing |
+| Ctrl+Enter / Esc | Send / close the compose window |
 | Ctrl+O | Add an account |
 | Ctrl+R | Refresh the current folder |
 | Ctrl+N | Compose a message |

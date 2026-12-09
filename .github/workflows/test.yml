@@ -20,7 +20,7 @@ jobs:
       - name: Install dependencies
         run: >-
           pacman -Syu --noconfirm --needed
-          base-devel cmake dbus git libsecret python
+          base-devel cmake dbus desktop-file-utils git libsecret nodejs python quickshell
           qt6-base qt6-declarative qt6-svg qt6-wayland ttf-dejavu
 
       - uses: actions/checkout@v4
@@ -34,5 +34,10 @@ jobs:
           sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
 
+      - name: Validate desktop entry and QML
+        run: |
+          desktop-file-validate share/omamail.desktop
+          /usr/lib/qt6/bin/qmllint --unqualified disable src/Main.qml
+
       - name: Build and test
-        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test'
+        run: su tester -c 'LANG=en_US.UTF-8 OMAMAIL_TEST_TINY=1 dbus-run-session -- bin/test'

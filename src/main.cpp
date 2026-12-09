@@ -1,5 +1,3 @@
-// omamail — one line on what it does.
-
 #include <QGuiApplication>
 #include <QIcon>
 #include <QNetworkInformation>
@@ -40,17 +38,30 @@ int main(int argc, char *argv[]) {
         if (auto *network = QNetworkInformation::instance()) {
             QObject::connect(network, &QNetworkInformation::reachabilityChanged, &backend,
                              [&backend](QNetworkInformation::Reachability state) {
-                if (state == QNetworkInformation::Reachability::Disconnected) backend.networkOffline();
-                else if (state != QNetworkInformation::Reachability::Unknown && !backend.connected()) backend.networkAvailable();
+                if (state == QNetworkInformation::Reachability::Disconnected) {
+                    if (backend.connected() || backend.retryable()) backend.networkOffline();
+                }
+                else if (state != QNetworkInformation::Reachability::Unknown && !backend.connected() && backend.retryable()) backend.networkAvailable();
             });
         }
     }
-    const auto refreshIndicator = [] {
+    QTimer indicatorDebounce;
+    indicatorDebounce.setSingleShot(true);
+    indicatorDebounce.setInterval(750);
+    QObject::connect(&indicatorDebounce, &QTimer::timeout, &app, [] {
         QProcess::startDetached("omarchy", {"shell", "-q", "local.omamail", "refresh"});
-    };
-    QObject::connect(&backend, &Backend::accountStored, &app, refreshIndicator);
-    QObject::connect(&backend, &Backend::messageRead, &app, refreshIndicator);
-    QObject::connect(&backend, &Backend::mailStateChanged, &app, refreshIndicator);
+    });
+    QObject::connect(&backend, &Backend::accountStored, &app, [&indicatorDebounce] { indicatorDebounce.start(); });
+    QVariantList previousAccounts = backend.accounts();
+    QObject::connect(&backend, &Backend::accountsChanged, &app, [&backend, &indicatorDebounce, &previousAccounts] {
+        const QVariantList current = backend.accounts();
+        // Removal is emitted only after keyring persistence. Additions wait for
+        // accountStored; account selection does not change the public list.
+        if (current.size() < previousAccounts.size()) indicatorDebounce.start();
+        previousAccounts = current;
+    });
+    // IMAP IDLE (or the monitor's polling fallback) observes mail changes;
+    // restarting for read/flag/move would reconnect every saved account.
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

@@ -24,7 +24,7 @@
 1. Установите зависимости:
 
    ```bash
-   sudo pacman -S --needed base-devel cmake git python libsecret qt6-base qt6-declarative qt6-svg qt6-wayland
+   sudo pacman -S --needed base-devel cmake git nodejs python libsecret qt6-base qt6-declarative qt6-svg qt6-wayland
    ```
 
 2. Скачайте проект, соберите, проверьте и установите приложение:
@@ -42,7 +42,7 @@
 
    ```bash
    install -d "$HOME/.config/omarchy/plugins/local.omamail/i18n"
-   install -m 644 plugin/manifest.json plugin/BarWidget.qml plugin/Tooltip.js "$HOME/.config/omarchy/plugins/local.omamail/"
+   install -m 644 plugin/manifest.json plugin/BarWidget.qml plugin/Service.qml plugin/qmldir plugin/Tooltip.js "$HOME/.config/omarchy/plugins/local.omamail/"
    install -m 644 plugin/i18n/*.json "$HOME/.config/omarchy/plugins/local.omamail/i18n/"
    omarchy plugin validate "$HOME/.config/omarchy/plugins/local.omamail"
    omarchy bar put local.omamail --section right
@@ -70,7 +70,8 @@
 | Клавиши | Действие |
 | --- | --- |
 | Стрелки, Enter | Переход по меню; Enter или → открывает письмо, ↑/↓ прокручивают текст, ← возвращает к списку |
-| Tab или Ctrl+↑/↓ | Переход между полями и кнопками при написании письма |
+| Tab, Ctrl+↑/↓ или Shift+↑/↓ | Переход между полями и кнопками при написании письма |
+| Ctrl+Enter / Esc | Отправить / закрыть окно письма |
 | Ctrl+O | Добавить аккаунт |
 | Ctrl+R | Обновить текущую папку |
 | Ctrl+N | Написать письмо |

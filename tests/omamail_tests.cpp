@@ -496,10 +496,18 @@ private slots:
         QTRY_VERIFY(!backend.busy());
         QCOMPARE(backend.body(), QString("Body"));
         QCOMPARE(backend.messageDetails().value("attachments").toList().size(), 1);
+        QSignalSpy stateChanged(&backend, &Backend::messageRead);
         backend.deleteMessage("1");
         QTRY_VERIFY(!backend.busy());
         QTRY_VERIFY(backend.body().isEmpty());
         QVERIFY(backend.messageDetails().isEmpty());
+        QVERIFY(backend.messages().isEmpty());
+        QCOMPARE(stateChanged.size(), 1);
+        QTest::qWait(100);
+        QFile requests(dir.path() + "/requests");
+        QVERIFY(requests.open(QIODevice::ReadOnly));
+        const auto calls = requests.readAll();
+        QCOMPARE(calls.count("\"action\":\"inbox\""), 1);
     }
 
     void themeFallsBack() {

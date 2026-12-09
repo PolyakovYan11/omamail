@@ -4,6 +4,7 @@ import Quickshell.Networking
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "Tooltip.js" as Tooltip
 
 BarWidget {
   id: root
@@ -12,6 +13,7 @@ BarWidget {
   implicitHeight: button.implicitHeight
   property bool popupOpen: false
   property bool hasUnread: false
+  property var unreadAccounts: []
   property string monitorStatus: "starting"
   readonly property bool monitoringEnabled: setting("monitorEnabled", true) !== false
   property bool restartRequested: false
@@ -25,6 +27,7 @@ BarWidget {
   function refreshMonitor() {
     if (!monitoringEnabled || moduleName === "preview") return
     hasUnread = false
+    unreadAccounts = []
     monitorStatus = "starting"
     if (monitor.running) { restartRequested = true; monitor.running = false }
     else monitor.running = true
@@ -38,19 +41,20 @@ BarWidget {
       root.bar.shell.updateEntryInline(root.moduleName, entry)
   }
   function applyStatus(line) {
-    if (line.length > 200) return
+    if (line.length > 120000) return
     try {
       var parsed = JSON.parse(line)
       if (["online", "partial", "error", "auth_error", "no_account"].indexOf(parsed.status) < 0) return
       if ((parsed.status === "online" || parsed.status === "partial") && (typeof parsed.unread !== "number" || !Number.isInteger(parsed.unread) || parsed.unread < 0 || parsed.unread > 9999999999)) return
       monitorStatus = parsed.status
       hasUnread = (parsed.status === "online" || parsed.status === "partial") && parsed.unread > 0
+      unreadAccounts = Tooltip.accounts(parsed.accounts)
     } catch (e) { /* Ignore malformed output from the helper. */ }
   }
   onMonitoringEnabledChanged: {
     if (!ready) return
     if (monitoringEnabled) refreshMonitor()
-    else { restartRequested = false; monitor.running = false; hasUnread = false; monitorStatus = "disabled" }
+    else { restartRequested = false; monitor.running = false; hasUnread = false; unreadAccounts = []; monitorStatus = "disabled" }
   }
   Component.onCompleted: { ready = true; if (moduleName !== "preview" && monitoringEnabled) refreshMonitor() }
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -78,7 +82,7 @@ BarWidget {
   WidgetButton {
     id: button; anchors.fill: parent; bar: root.bar
     text: "󰇮"
-    tooltipText: root.monitorStatus === "partial" ? strings.t("partial") : root.monitorStatus === "auth_error" ? strings.t("authError") : root.monitorStatus === "error" ? strings.t("error") : (root.hasUnread ? strings.t("unread") : strings.t("open"))
+    tooltipText: Tooltip.text(root.monitorStatus, root.hasUnread, root.unreadAccounts, strings.t("unreadHeader"), strings.t("unread"), strings.t("partial"), strings.t("authError"), strings.t("error"), strings.t("open"))
     onPressed: function(mouseButton) { root.toggle() }
     Rectangle {
       visible: root.hasUnread
@@ -101,7 +105,7 @@ BarWidget {
       Text { text: ">_ OMAMAIL"; textFormat: Text.PlainText; color: Commons.Color.popups.text; font.family: Style.font.family; font.pixelSize: Style.font.subtitle; font.bold: true }
       Text {
         width: parent.width; textFormat: Text.PlainText
-        text: !root.monitoringEnabled ? strings.t("disabled") : root.monitorStatus === "partial" ? strings.t("partial") : root.monitorStatus === "auth_error" ? strings.t("authError") : root.monitorStatus === "error" ? strings.t("error") : root.monitorStatus === "no_account" ? strings.t("noAccount") : root.hasUnread ? strings.t("unread") : root.monitorStatus === "online" ? strings.t("noUnread") : strings.t("checking")
+        text: !root.monitoringEnabled ? strings.t("disabled") : root.monitorStatus === "no_account" ? strings.t("noAccount") : root.monitorStatus === "starting" ? strings.t("checking") : root.monitorStatus === "online" && !root.hasUnread ? strings.t("noUnread") : Tooltip.text(root.monitorStatus, root.hasUnread, root.unreadAccounts, strings.t("unreadHeader"), strings.t("unread"), strings.t("partial"), strings.t("authError"), strings.t("error"), strings.t("open"))
         color: Commons.Color.popups.text; font.family: Style.font.family; font.pixelSize: Style.font.body; wrapMode: Text.Wrap
       }
       Text { width: parent.width; text: strings.t("background"); textFormat: Text.PlainText; color: Commons.Color.popups.text; font.family: Style.font.family; font.pixelSize: Style.font.body; wrapMode: Text.Wrap }

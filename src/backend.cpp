@@ -83,7 +83,7 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
                 m_preserveOperationError = !m_error.isEmpty();
                 emit sent();
             }
-            else if (m_action == "move") {
+            else if (m_action == "move" || m_action == "delete") {
                 for (int i = 0; i < m_messages.size(); ++i) {
                     const auto message = m_messages.at(i).toMap();
                     if (message.value("uid").toString() == m_operationUid) {
@@ -92,8 +92,10 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
                     }
                 }
                 if (m_readUid == m_operationUid) { m_body.clear(); m_messageDetails.clear(); }
+                if (m_action == "delete") m_preserveOperationError = false;
                 emit messagesChanged();
-                emit mailStateChanged();
+                if (m_action == "delete") emit messageRead();
+                else emit mailStateChanged();
             }
             else if (m_action == "flag") {
                 for (int i = 0; i < m_messages.size(); ++i) {
@@ -112,9 +114,8 @@ Backend::Backend(QObject *parent, const QString &secretTool, const QString &pyth
             else if (m_action == "attachment") {
                 emit attachmentSaved(result.value("path").toString());
             }
-            else if (m_action == "delete" || m_action == "mark_all_read") {
+            else if (m_action == "mark_all_read") {
                 m_preserveOperationError = false;
-                if (m_action == "delete") { m_body.clear(); m_messageDetails.clear(); }
                 m_pendingReconnect = true;
                 emit messageRead();
             }
@@ -401,7 +402,7 @@ void Backend::run(const QString &action, const QVariantMap &extra) {
     for (auto it = extra.cbegin(); it != extra.cend(); ++it) request.insert(it.key(), it.value());
     request.insert("action", action); m_action = action;
     if (action == "read") m_readUid = extra.value("uid").toString();
-    if (action == "read" || action == "move" || action == "flag") m_operationUid = extra.value("uid").toString();
+    if (action == "read" || action == "move" || action == "delete" || action == "flag") m_operationUid = extra.value("uid").toString();
     if (action == "send" || action == "delete" || action == "mark_all_read") m_preserveOperationError = false;
     if (!m_preserveOperationError) m_error.clear();
     if (action == "send" || action == "delete" || action == "mark_all_read")

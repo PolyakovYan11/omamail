@@ -14,10 +14,12 @@ class AuthenticationError(Exception):
     pass
 
 
-def emit(status, unread=None):
+def emit(status, unread=None, accounts=None):
     value = {'status': status}
     if unread is not None:
         value['unread'] = unread
+    if accounts is not None:
+        value['accounts'] = accounts
     print(json.dumps(value, separators=(',', ':')), flush=True)
 
 
@@ -114,7 +116,10 @@ def monitor_accounts(accounts):
             online = [state for state in states if state['status'] == 'online']
             errors = [state for state in states if state['status'] in ('error', 'auth_error')]
             if online:
-                emit('partial' if errors else 'online', sum(state['unread'] for state in online))
+                details = [{'username': account[1], 'unread': state['unread']}
+                           for account, state in zip(accounts, states)
+                           if state['status'] == 'online' and state['unread'] > 0]
+                emit('partial' if errors else 'online', sum(state['unread'] for state in online), details)
             elif len(errors) == len(states):
                 emit('error' if any(state['status'] == 'error' for state in errors) else 'auth_error')
 

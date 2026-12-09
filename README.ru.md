@@ -42,7 +42,7 @@
 
    ```bash
    install -d "$HOME/.config/omarchy/plugins/local.omamail/i18n"
-   install -m 644 plugin/manifest.json plugin/BarWidget.qml "$HOME/.config/omarchy/plugins/local.omamail/"
+   install -m 644 plugin/manifest.json plugin/BarWidget.qml plugin/Tooltip.js "$HOME/.config/omarchy/plugins/local.omamail/"
    install -m 644 plugin/i18n/*.json "$HOME/.config/omarchy/plugins/local.omamail/i18n/"
    omarchy plugin validate "$HOME/.config/omarchy/plugins/local.omamail"
    omarchy bar put local.omamail --section right

@@ -11,5 +11,6 @@
   "disable": "Turn off checking",
   "enable": "Turn on checking",
   "authError": "Sign-in failed. Check your password in OmaMail.",
-  "partial": "Some accounts could not be checked."
+  "partial": "Some accounts could not be checked.",
+  "unreadHeader": "Unread messages:"
 }

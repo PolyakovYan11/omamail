@@ -80,6 +80,8 @@ class MonitorTest(unittest.TestCase):
             monitor.monitor_accounts([('host','one','secret',993), ('host','two','secret2',993)])
         events = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertTrue(any(event.get('unread') == 5 for event in events))
+        combined = next(event for event in events if event.get('unread') == 5)
+        self.assertEqual(combined['accounts'], [{'username': 'one', 'unread': 2}, {'username': 'two', 'unread': 3}])
         self.assertEqual(events[-1]['status'], 'auth_error')
         self.assertNotIn('secret', output.getvalue())
 
